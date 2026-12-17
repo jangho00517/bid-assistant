@@ -3,7 +3,7 @@
    앱 파일은 캐시 우선, 나라장터 API 응답은 캐시하지 않습니다.
    파일을 고치면 CACHE_VERSION 을 올려 주세요.
    ============================================================ */
-const CACHE_VERSION = 'bid-assistant-v1.0.1';
+const CACHE_VERSION = 'bid-assistant-v1.0.2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -20,7 +20,11 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL).catch(() => null)).then(() => self.skipWaiting())
+    caches.open(CACHE_VERSION).then((cache) => {
+      // HTTP 캐시에 남은 예전 파일이 아닌 서버의 최신 파일을 담는다
+      const requests = APP_SHELL.map((url) => new Request(url, { cache: 'reload' }));
+      return cache.addAll(requests).catch(() => null);
+    }).then(() => self.skipWaiting())
   );
 });
 
