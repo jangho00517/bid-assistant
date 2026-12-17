@@ -95,8 +95,9 @@ sw.js           오프라인 캐시
 manifest.json   PWA 매니페스트
 ```
 
-배포: `main` 브랜치 루트 → GitHub Pages.
-파일을 수정하면 `sw.js` 의 `CACHE_VERSION` 을 올려 주세요.
+배포: `main` 브랜치 루트 → GitHub Pages (Deploy from a branch).
+파일을 수정하면 **두 곳의 버전을 함께** 올려 주세요 — `sw.js` 의 `CACHE_VERSION`, `index.html` 의 `?v=` 값.
+그래야 폰에 설치된 앱이 예전 파일을 계속 쓰지 않습니다.
 
 ## 6. 테스트
 
