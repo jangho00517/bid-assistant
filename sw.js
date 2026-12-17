@@ -3,7 +3,7 @@
    앱 파일은 캐시 우선, 나라장터 API 응답은 캐시하지 않습니다.
    파일을 고치면 CACHE_VERSION 을 올려 주세요.
    ============================================================ */
-const CACHE_VERSION = 'bid-assistant-v1.0.2';
+const CACHE_VERSION = 'bid-assistant-v1.0.3';
 const APP_SHELL = [
   './',
   './index.html',
