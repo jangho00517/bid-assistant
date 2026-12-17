@@ -1,0 +1,789 @@
+/* ============================================================
+   입찰 보조 — 순수 로직 모음 (DOM/브라우저 API 없음)
+   브라우저에서는 window.BidCore, Node 테스트에서는 module.exports 로 노출됩니다.
+   ============================================================ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.BidCore = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  /* ---------------------------------------------------------
+     1. 숫자 · 금액
+     --------------------------------------------------------- */
+
+  /**
+   * 금액 문자열/숫자를 원 단위 정수로 바꾼다.
+   * unitHint: 헤더에 "(천원)", "(만원)" 같은 단위가 적힌 경우 배수.
+   */
+  function parseAmount(raw, unitHint) {
+    if (raw === null || raw === undefined) return null;
+    const hint = unitHint && isFinite(unitHint) ? unitHint : 1;
+    if (typeof raw === 'number') {
+      return isFinite(raw) ? Math.round(raw * hint) : null;
+    }
+    let s = String(raw).trim();
+    if (!s) return null;
+    // 숫자가 하나도 없으면 금액이 아님
+    if (!/\d/.test(s)) return null;
+
+    const negative = /△|▲|\(-/.test(s);
+    s = s.replace(/,/g, '');
+
+    // "8억 5천만원" 처럼 억/만/천 단위가 섞인 표기는 단위를 살려서 계산
+    let value = null;
+    if (/[억만천백]/.test(s)) {
+      value = parseKoreanUnits(s);
+    }
+    if (value === null) {
+      const digits = s.replace(/[^0-9.]/g, '');
+      if (!digits || !/\d/.test(digits)) return null;
+      const n = parseFloat(digits);
+      if (!isFinite(n)) return null;
+      value = n * hint;
+    }
+    const out = Math.round(value);
+    return negative ? -out : out;
+  }
+
+  const KO_UNIT = { '억': 1e8, '만': 1e4, '천': 1e3, '백': 100 };
+
+  /** "12억 3,456만 7,890원" 처럼 단위가 섞인 표기를 원 단위로 계산한다. */
+  function parseKoreanUnits(src) {
+    const text = String(src).replace(/,/g, '');
+    const re = /(\d+(?:\.\d+)?)\s*((?:억|만|천|백)*)/g;
+    let m;
+    let total = 0;
+    let matched = false;
+    while ((m = re.exec(text)) !== null) {
+      const n = parseFloat(m[1]);
+      if (!isFinite(n)) continue;
+      matched = true;
+      const units = m[2] || '';
+      if (!units) {
+        total += n;
+      } else {
+        let mult = 1;
+        for (const ch of units) mult *= KO_UNIT[ch] || 1;
+        total += n * mult;
+      }
+    }
+    return matched ? total : null;
+  }
+
+  function formatNumber(n) {
+    if (n === null || n === undefined || n === '' || !isFinite(n)) return '—';
+    return groupDigits(Math.round(n));
+  }
+
+  /** 천 단위 콤마 (ICU 없는 환경에서도 동일하게) */
+  function groupDigits(value) {
+    const v = Math.round(value);
+    const digits = String(Math.abs(v));
+    let out = '';
+    for (let i = 0; i < digits.length; i++) {
+      out += digits[i];
+      const rest = digits.length - 1 - i;
+      if (rest > 0 && rest % 3 === 0) out += ',';
+    }
+    return (v < 0 ? '-' : '') + out;
+  }
+
+  function formatWon(n) {
+    if (n === null || n === undefined || !isFinite(n)) return '—';
+    return formatNumber(n) + '원';
+  }
+
+  /** 85003200 → "8,500만 3,200원", 1234567890 → "12억 3,456만 7,890원" */
+  function koreanAmount(n) {
+    if (n === null || n === undefined || !isFinite(n)) return '';
+    let v = Math.round(n);
+    if (v === 0) return '0원';
+    const sign = v < 0 ? '-' : '';
+    v = Math.abs(v);
+    const eok = Math.floor(v / 1e8);
+    const man = Math.floor((v % 1e8) / 1e4);
+    const won = v % 1e4;
+    const parts = [];
+    if (eok) parts.push(formatNumber(eok) + '억');
+    if (man) parts.push(formatNumber(man) + '만');
+    if (won || !parts.length) parts.push(formatNumber(won) + '원');
+    else parts[parts.length - 1] += '원';
+    return sign + parts.join(' ');
+  }
+
+  /** "8억 5천만원" 처럼 짧게 (목록 카드용) */
+  function shortAmount(n) {
+    return koreanAmount(n);
+  }
+
+  /** 입력창 문자열 → 숫자 (쉼표·원·공백 제거) */
+  function amountFromInput(str) {
+    return parseAmount(str, 1);
+  }
+
+  /* ---------------------------------------------------------
+     2. 날짜
+     --------------------------------------------------------- */
+  const pad2 = (v) => String(v).padStart(2, '0');
+
+  function makeDateParts(y, mo, d, time) {
+    if (!(y >= 1900 && y <= 2999)) return null;
+    if (!(mo >= 1 && mo <= 12)) return null;
+    if (!(d >= 1 && d <= 31)) return null;
+    const date = `${y}-${pad2(mo)}-${pad2(d)}`;
+    return {
+      date,
+      time: time || '',
+      iso: time ? `${date} ${time}` : date,
+      sort: Date.UTC(y, mo - 1, d, time ? +time.slice(0, 2) : 0, time ? +time.slice(3, 5) : 0)
+    };
+  }
+
+  const DATE_RE = /(\d{4})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?/g;
+
+  /**
+   * 여러 표기의 날짜/일시를 { date:'YYYY-MM-DD', time:'HH:mm', iso, sort } 로 정규화한다.
+   * 엑셀 시리얼 숫자, Date 객체, "2026.12.20 14:00", "2026-12-20(일) 14:00" 등.
+   */
+  function parseDate(raw) {
+    if (raw === null || raw === undefined || raw === '') return null;
+
+    if (raw instanceof Date && !isNaN(raw.getTime())) {
+      return makeDateParts(raw.getFullYear(), raw.getMonth() + 1, raw.getDate(),
+        `${pad2(raw.getHours())}:${pad2(raw.getMinutes())}`);
+    }
+
+    if (typeof raw === 'number' && isFinite(raw)) {
+      // 202612201400 형태
+      if (raw >= 190001010000 && raw <= 299912312359) {
+        const s = String(Math.floor(raw));
+        if (s.length >= 8) {
+          const y = +s.slice(0, 4), mo = +s.slice(4, 6), d = +s.slice(6, 8);
+          const hh = s.length >= 10 ? s.slice(8, 10) : '';
+          const mm = s.length >= 12 ? s.slice(10, 12) : '';
+          return makeDateParts(y, mo, d, hh ? `${hh}:${mm || '00'}` : '');
+        }
+      }
+      // 엑셀 시리얼 (1900 체계)
+      if (raw > 20000 && raw < 90000) {
+        const ms = Math.round((raw - 25569) * 86400000);
+        const d = new Date(ms);
+        const t = Math.round((raw % 1) * 24 * 60);
+        const time = (raw % 1) ? `${pad2(Math.floor(t / 60))}:${pad2(t % 60)}` : '';
+        return makeDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), time);
+      }
+      return null;
+    }
+
+    let s = String(raw).trim();
+    if (!s) return null;
+
+    const matches = [...s.matchAll(DATE_RE)];
+    if (matches.length) {
+      // "2026.12.18 10:00 ~ 2026.12.20 14:00"처럼 구간이면 마지막(마감)을 쓴다
+      const pick = (matches.length > 1 && /[~～\-]\s*\d{4}/.test(s)) ? matches[matches.length - 1] : matches[0];
+      const after = s.slice(pick.index + pick[0].length, pick.index + pick[0].length + 14);
+      const tm = after.match(/(\d{1,2})\s*:\s*(\d{2})/);
+      const time = tm ? `${pad2(+tm[1])}:${tm[2]}` : '';
+      const parsed = makeDateParts(+pick[1], +pick[2], +pick[3], time);
+      if (parsed) return parsed;
+    }
+
+    // 연도 없는 "12/20 14:00"
+    const m2 = s.match(/(\d{1,2})\s*[.\-\/]\s*(\d{1,2})\D{0,8}(\d{1,2})\s*:\s*(\d{2})/);
+    if (m2) {
+      const now = new Date();
+      const parsed = makeDateParts(now.getFullYear(), +m2[1], +m2[2], `${pad2(+m2[3])}:${m2[4]}`);
+      if (parsed) return parsed;
+    }
+
+    // 8자리 연속 숫자 "20261220"
+    const m3 = s.match(/(20\d{2})(\d{2})(\d{2})/);
+    if (m3) return makeDateParts(+m3[1], +m3[2], +m3[3], '');
+
+    return null;
+  }
+
+  /** 마감까지 남은 날 (오늘 기준, 시각 무시) */
+  function daysUntil(iso, now) {
+    if (!iso) return null;
+    const target = parseDate(iso);
+    if (!target) return null;
+    const base = now ? new Date(now) : new Date();
+    const t0 = Date.UTC(base.getFullYear(), base.getMonth(), base.getDate());
+    const t1 = Date.UTC(+target.date.slice(0, 4), +target.date.slice(5, 7) - 1, +target.date.slice(8, 10));
+    return Math.round((t1 - t0) / 86400000);
+  }
+
+  function ddayLabel(iso, now) {
+    const d = daysUntil(iso, now);
+    if (d === null) return '';
+    if (d < 0) return '마감';
+    if (d === 0) return 'D-DAY';
+    return 'D-' + d;
+  }
+
+  /** 나라장터 API 형식 YYYYMMDDHHMM */
+  function toApiDateTime(date) {
+    const d = date ? new Date(date) : new Date();
+    return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+  }
+
+  /* ---------------------------------------------------------
+     3. 업종 · 지역 분류
+     --------------------------------------------------------- */
+  const RC_RE = /철근|철콘|콘크리트|철근콘크리트/i;
+
+  function isReinforcedConcrete(text) {
+    return RC_RE.test(String(text || ''));
+  }
+
+  const JANGSEONG_RE = /장성/;
+  const GJ_JN_RE = /광주|전남|전라남도/;
+
+  /** 지역 문자열에서 광주·전남 / 장성 해당 여부 */
+  function regionFlags(text) {
+    const s = String(text || '');
+    const jangseong = JANGSEONG_RE.test(s);
+    return {
+      jangseong,
+      gjjn: GJ_JN_RE.test(s) || jangseong // 장성은 전남 소속이므로 포함
+    };
+  }
+
+  function industryLabel(text) {
+    return isReinforcedConcrete(text) ? '철콘' : '기타';
+  }
+
+  /* ---------------------------------------------------------
+     4. 투찰가 계산
+     --------------------------------------------------------- */
+  function applyRounding(x, mode) {
+    if (mode === 'floor') return Math.floor(x);
+    if (mode === 'ceil') return Math.ceil(x);
+    return Math.round(x);
+  }
+
+  /**
+   * calcBid({base, rate, floorRate, aValue, rounding})
+   *  예정가격 = 기초금액 × 사정률/100
+   *  투찰금액 = A값>0 ? (예정가격 - A값) × 낙찰하한율/100 + A값
+   *                      : 예정가격 × 낙찰하한율/100
+   */
+  function calcBid(opts) {
+    const o = opts || {};
+    const base = Math.max(0, Number(o.base) || 0);
+    const rate = Number(o.rate) || 0;
+    const floorRate = Number(o.floorRate) || 0;
+    const aValue = Math.max(0, Number(o.aValue) || 0);
+    const mode = o.rounding === 'floor' || o.rounding === 'ceil' ? o.rounding : 'round';
+
+    const estimate = applyRounding(base * rate / 100, mode);
+    const floorAmount = applyRounding(estimate * floorRate / 100, mode);
+    const raw = aValue > 0
+      ? (estimate - aValue) * floorRate / 100 + aValue
+      : estimate * floorRate / 100;
+    const amount = Math.max(0, applyRounding(raw, mode));
+
+    return {
+      base,
+      rate,
+      floorRate,
+      aValue,
+      rounding: mode,
+      estimate,
+      floorAmount,
+      amount,
+      bidRatio: base > 0 ? amount / base * 100 : 0,
+      estimateRatio: base > 0 ? estimate / base * 100 : 0,
+      aApplied: aValue > 0
+    };
+  }
+
+  /** 사정률 ±delta 구간의 투찰금액 표 */
+  function rateTable(opts, deltas) {
+    const list = deltas || [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3];
+    const base = Number(opts.rate) || 0;
+    return list.map((d) => {
+      const rate = Math.round((base + d) * 1000) / 1000;
+      const r = calcBid(Object.assign({}, opts, { rate }));
+      return { delta: d, rate, amount: r.amount, bidRatio: r.bidRatio, current: Math.abs(d) < 1e-9 };
+    });
+  }
+
+  /* ---------------------------------------------------------
+     5. 투찰 이력 통계
+     --------------------------------------------------------- */
+  function historyStats(list) {
+    const rows = Array.isArray(list) ? list : [];
+    const total = rows.length;
+    const wait = rows.filter((x) => x.status === 'wait').length;
+    const win = rows.filter((x) => x.status === 'win').length;
+    const lose = rows.filter((x) => x.status === 'lose').length;
+    const rates = rows.map((x) => Number(x.rate)).filter((r) => isFinite(r) && r > 0);
+    const avgRate = rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : 0;
+    const amounts = rows.map((x) => Number(x.amount)).filter((n) => isFinite(n) && n > 0);
+    const avgAmount = amounts.length ? amounts.reduce((a, b) => a + b, 0) / amounts.length : 0;
+    return { total, wait, win, lose, avgRate, avgAmount, decided: win + lose, winRate: (win + lose) ? win / (win + lose) * 100 : 0 };
+  }
+
+  /* ---------------------------------------------------------
+     6. CSV / 표 파싱
+     --------------------------------------------------------- */
+  function detectDelimiter(text) {
+    const firstLine = String(text).split(/\r?\n/).find((l) => l.trim().length) || '';
+    const tabs = (firstLine.match(/\t/g) || []).length;
+    const commas = (firstLine.match(/,/g) || []).length;
+    const semis = (firstLine.match(/;/g) || []).length;
+    if (tabs > commas && tabs > semis) return '\t';
+    if (semis > commas) return ';';
+    return ',';
+  }
+
+  /** 따옴표·줄바꿈을 처리하는 CSV/TSV 파서 */
+  function parseDelimited(text) {
+    let src = String(text || '').replace(/^\uFEFF/, '');
+    const delim = detectDelimiter(src);
+    const rows = [];
+    let row = [];
+    let field = '';
+    let quoted = false;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (quoted) {
+        if (c === '"') {
+          if (src[i + 1] === '"') { field += '"'; i++; }
+          else quoted = false;
+        } else field += c;
+      } else if (c === '"') {
+        quoted = true;
+      } else if (c === delim) {
+        row.push(field); field = '';
+      } else if (c === '\n') {
+        row.push(field); rows.push(row); row = []; field = '';
+      } else if (c === '\r') {
+        /* 무시 */
+      } else {
+        field += c;
+      }
+    }
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    return rows.filter((r) => r.some((v) => String(v).trim() !== ''));
+  }
+
+  /* ---------------------------------------------------------
+     7. 엑셀/표 → 공고 매핑
+     --------------------------------------------------------- */
+  function normalizeHeaderText(v) {
+    return String(v === null || v === undefined ? '' : v)
+      .replace(/\s+/g, '')
+      .replace(/[\[\](){}<>·・.,:;'"`~!@#$%^&*_+=|\\\/\-]/g, '')
+      .toLowerCase();
+  }
+
+  const FIELD_DEFS = [
+    { key: 'no', words: ['입찰공고번호', '공고번호차수', '공고번호', '입찰번호', '공고차수', '번호'] },
+    { key: 'name', words: ['입찰공고명', '공고명', '공사명', '건명', '공고제목', '사업명', '용역명', '제목'] },
+    { key: 'category', words: ['대업종', '업종', '종목', '공종', '면허', '업무구분'] },
+    { key: 'price', words: ['기초금액', '기초가격', '기초금액원'] },
+    { key: 'estimate', words: ['추정가격', '추정금액', '추정가격원'] },
+    { key: 'agency', words: ['발주기관', '발주처', '수요기관', '발주자', '기관명', '계약기관', '공고기관'] },
+    { key: 'region', words: ['지역제한', '공사지역', '현장소재지', '지역', '소재지', '지역명', '참가가능지역'] },
+    { key: 'deadline', words: ['입찰서제출마감일시', '투찰마감일시', '투찰마감일', '입찰마감일시', '접수마감일시', '마감일시', '제출마감일시', '입찰마감일', '마감일'] },
+    { key: 'openDate', words: ['개찰일시', '개찰일자', '개찰일'] },
+    { key: 'aValue', words: ['a값', '에이값', 'a값원'] }
+  ];
+
+  function findColumn(headers, words, used) {
+    const norm = headers.map(normalizeHeaderText);
+    for (const w of words) {
+      const wn = normalizeHeaderText(w);
+      if (!wn) continue;
+      let idx = norm.findIndex((h, i) => h === wn && !used.has(i));
+      if (idx >= 0) return idx;
+      idx = norm.findIndex((h, i) => h && h.indexOf(wn) >= 0 && !used.has(i));
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  }
+
+  function mapColumns(headerRow) {
+    const used = new Set();
+    const map = {};
+    FIELD_DEFS.forEach((def) => {
+      const idx = findColumn(headerRow, def.words, used);
+      if (idx >= 0) { map[def.key] = idx; used.add(idx); }
+    });
+    return map;
+  }
+
+  function scoreHeaderRow(row) {
+    if (!Array.isArray(row)) return 0;
+    const map = mapColumns(row);
+    return Object.keys(map).length;
+  }
+
+  function unitHintFromHeader(header) {
+    const s = String(header || '');
+    if (/억\s*원/.test(s)) return 1e8;
+    if (/백만\s*원/.test(s)) return 1e6;
+    if (/만\s*원/.test(s)) return 1e4;
+    if (/천\s*원/.test(s)) return 1e3;
+    return 1;
+  }
+
+  let idSeq = 0;
+  function uid(prefix) {
+    idSeq = (idSeq + 1) % 100000;
+    return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + idSeq.toString(36);
+  }
+
+  function simpleHash(str) {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h = (h * 31 + s.charCodeAt(i)) | 0;
+    }
+    return Math.abs(h).toString(36);
+  }
+
+  /**
+   * 표(배열의 배열) → 공고 배열
+   * 헤더 행을 자동 탐지하고 컬럼을 유연하게 매핑한다.
+   */
+  function buildNotices(rows, options) {
+    const opts = options || {};
+    const result = {
+      notices: [], warnings: [], headerIndex: -1, columns: {}, headerNames: [],
+      dataRows: 0, skipped: 0, missingPrice: 0, missingDate: 0
+    };
+    if (!Array.isArray(rows) || !rows.length) {
+      result.warnings.push('표에 데이터가 없습니다.');
+      return result;
+    }
+
+    let best = { idx: -1, fields: 0 };
+    const scan = Math.min(rows.length, 30);
+    for (let i = 0; i < scan; i++) {
+      const fields = scoreHeaderRow(rows[i]);
+      if (fields > best.fields) best = { idx: i, fields };
+    }
+    if (best.fields < 1) {
+      best = { idx: 0, fields: scoreHeaderRow(rows[0]) };
+    }
+    result.headerIndex = best.idx;
+    const headerRow = rows[best.idx] || [];
+    result.headerNames = headerRow.map((v) => String(v === null || v === undefined ? '' : v).trim());
+    const map = mapColumns(headerRow);
+    result.columns = map;
+
+    if (!map.name && map.price === undefined) {
+      result.warnings.push('공고명/기초금액 열을 찾지 못했습니다. 헤더가 있는 엑셀인지 확인해 주세요.');
+    }
+
+    const hintOf = (key) => (map[key] !== undefined ? unitHintFromHeader(headerRow[map[key]]) : 1);
+    const priceHint = hintOf('price');
+    const estimateHint = hintOf('estimate');
+    const aHint = hintOf('aValue');
+
+    const headerNameNorm = normalizeHeaderText(map.name !== undefined ? headerRow[map.name] : '');
+
+    for (let r = best.idx + 1; r < rows.length; r++) {
+      const row = rows[r] || [];
+      if (!row.some((v) => String(v === null || v === undefined ? '' : v).trim() !== '')) continue;
+      result.dataRows++;
+
+      const cell = (key) => (map[key] === undefined ? '' : row[map[key]]);
+      const nameRaw = cell('name');
+      const name = String(nameRaw === null || nameRaw === undefined ? '' : nameRaw).trim();
+
+      if (headerNameNorm && normalizeHeaderText(name) === headerNameNorm) continue; // 반복 헤더
+      if (/^(합계|총계|소계|계)$/.test(name)) { result.skipped++; continue; }
+
+      const price = parseAmount(cell('price'), priceHint);
+      const estimate = parseAmount(cell('estimate'), estimateHint);
+      const basePrice = price !== null ? price : estimate;
+      if (!name && basePrice === null) { result.skipped++; continue; }
+
+      const deadline = parseDate(cell('deadline'));
+      const openDate = parseDate(cell('openDate'));
+      if (!deadline) result.missingDate++;
+      if (basePrice === null) result.missingPrice++;
+
+      const no = String(cell('no') === null || cell('no') === undefined ? '' : cell('no')).trim();
+      const agency = String(cell('agency') === null || cell('agency') === undefined ? '' : cell('agency')).trim();
+      const region = String(cell('region') === null || cell('region') === undefined ? '' : cell('region')).trim();
+
+      result.notices.push({
+        id: 'imp_' + simpleHash((no || '') + '|' + name + '|' + (basePrice || '')),
+        name: name || '(공고명 없음)',
+        no,
+        category: String(cell('category') === null || cell('category') === undefined ? '' : cell('category')).trim(),
+        price: basePrice,
+        priceType: price !== null ? '기초금액' : (estimate !== null ? '추정가격' : ''),
+        aValue: parseAmount(cell('aValue'), aHint) || 0,
+        agency,
+        region,
+        deadline: deadline ? deadline.iso : '',
+        openDate: openDate ? openDate.iso : '',
+        url: '',
+        method: '',
+        status: opts.status || 'review',
+        source: opts.source || 'excel',
+        createdAt: Date.now()
+      });
+    }
+
+    return result;
+  }
+
+  /* ---------------------------------------------------------
+     8. API 응답 → 공고
+     --------------------------------------------------------- */
+  function pick(obj, keys) {
+    if (!obj) return undefined;
+    const lower = {};
+    for (const k of Object.keys(obj)) lower[k.toLowerCase()] = obj[k];
+    for (const k of keys) {
+      const v = lower[k.toLowerCase()];
+      if (v !== undefined && v !== null && String(v).trim() !== '') return v;
+    }
+    return undefined;
+  }
+
+  function pickNumber(obj, keys) {
+    const v = pick(obj, keys);
+    if (v === undefined) return null;
+    return parseAmount(v, 1);
+  }
+
+  /** 나라장터 입찰공고 item → 공고 */
+  function mapApiNotice(it) {
+    const no = String(pick(it, ['bidNtceNo']) || '').trim();
+    const ordRaw = String(pick(it, ['bidNtceOrd']) || '').trim();
+    const ord = ordRaw ? ordRaw.padStart(3, '0') : '';
+    const bss = pickNumber(it, ['bssamt', 'bsisAmt', 'bssAmt', 'bsisAmount', '기초금액']);
+    const presmpt = pickNumber(it, ['presmptPrce', 'presmptPrceAmt', '추정가격']);
+    const price = bss !== null ? bss : presmpt;
+    const deadline = parseDate(pick(it, ['bidClseDt', 'bidClseDate', '입찰마감일시']));
+    const openDate = parseDate(pick(it, ['opengDt', '개찰일시']));
+    const cat = [
+      pick(it, ['mainCnsttyNm']),
+      pick(it, ['subsiCnsttyNm1']),
+      pick(it, ['subsiCnsttyNm2'])
+    ].filter(Boolean).join(', ');
+    const region = String(pick(it, ['prtcptLmtRgnNm', 'rgnLmtNm', 'cnstwkRgnNm', '지역']) || '');
+    const agency = String(pick(it, ['dminsttNm', 'ntceInsttNm', '발주처']) || '');
+    const method = [
+      pick(it, ['cntrctCnclsMthdNm']),
+      pick(it, ['bidMethdNm']),
+      pick(it, ['prearngPrceDcsnMthdNm'])
+    ].filter(Boolean).join(' · ');
+
+    return {
+      id: 'api_' + (no || simpleHash(String(pick(it, ['bidNtceNm']) || ''))) + (ord ? '_' + ord : ''),
+      name: String(pick(it, ['bidNtceNm']) || '(공고명 없음)').trim(),
+      no: no + (ord ? '-' + ord : ''),
+      category: cat,
+      price: price,
+      priceType: bss !== null ? '기초금액' : (presmpt !== null ? '추정가격' : ''),
+      aValue: pickNumber(it, ['aValue', 'aVal', 'aValueAmt', 'A값']) || 0,
+      agency,
+      region,
+      deadline: deadline ? deadline.iso : '',
+      openDate: openDate ? openDate.iso : '',
+      url: String(pick(it, ['bidNtceDtlUrl', 'bidNtceUrl']) || ''),
+      method,
+      status: 'review',
+      source: 'api',
+      noticeNo: no,
+      noticeOrd: ord,
+      createdAt: Date.now()
+    };
+  }
+
+  /** 나라장터 API 응답 JSON → item 배열 (구조 방어적으로 처리) */
+  function extractItems(payload) {
+    if (!payload) return [];
+    let body = payload.response ? payload.response.body : payload.body || payload;
+    if (!body) return [];
+    if (typeof body === 'string') return [];
+    let items = body.items;
+    if (items === undefined && payload.response && payload.response.items) items = payload.response.items;
+    if (items === undefined) return [];
+    if (!items) return [];
+    let item = items.item !== undefined ? items.item : items;
+    if (item === undefined || item === null) return [];
+    if (Array.isArray(item)) return item;
+    if (typeof item === 'object') {
+      // {"item": {...}} 형태에서 1건만 온 경우
+      if (Object.keys(item).length === 0) return [];
+      return [item];
+    }
+    return String(item).trim() ? [String(item)] : [];
+  }
+
+  function extractTotalCount(payload) {
+    const body = payload && payload.response ? payload.response.body : (payload && payload.body) || payload || {};
+    const n = body.totalCount !== undefined ? body.totalCount : (payload && payload.response && payload.response.totalCount);
+    const v = Number(n);
+    return isFinite(v) ? v : 0;
+  }
+
+  function extractResultCode(payload) {
+    if (!payload) return { code: '', message: '' };
+    if (payload['OpenAPI_ServiceResponse']) {
+      const h = payload['OpenAPI_ServiceResponse'].cmmMsgHeader || {};
+      return { code: String(h.returnReasonCode || ''), message: String(h.returnAuthMsg || h.errMsg || 'API 오류') };
+    }
+    const header = payload.response && payload.response.header ? payload.response.header : {};
+    return { code: String(header.resultCode || ''), message: String(header.resultMsg || '') };
+  }
+
+  /* ---------------------------------------------------------
+     9. 목록 필터 · 정렬
+     --------------------------------------------------------- */
+  const STATUS_LABEL = { review: '검토중', bid: '투찰완료', pass: '패스' };
+  const HISTORY_STATUS_LABEL = { wait: '대기', win: '낙찰', lose: '탈락' };
+
+  function amountBucket(price) {
+    if (price === null || price === undefined || !isFinite(price)) return null;
+    if (price < 1e8) return 'lt1';
+    if (price < 5e8) return '1to5';
+    if (price < 1e9) return '5to10';
+    return 'gte10';
+  }
+
+  function matchesAmount(price, bucket) {
+    if (!bucket || bucket === 'all') return true;
+    const b = amountBucket(price);
+    if (b === null) return false;
+    return b === bucket;
+  }
+
+  function noticeRegionMatch(notice, region) {
+    if (!region || region === 'all') return true;
+    const text = [notice.region, notice.agency, notice.name, notice.category].join(' ');
+    const flags = regionFlags(text);
+    if (region === 'gjjn') return flags.gjjn;
+    if (region === 'jangseong') return flags.jangseong;
+    return true;
+  }
+
+  function filterNotices(list, f) {
+    const filters = f || {};
+    const q = String(filters.q || '').trim().toLowerCase();
+    return (Array.isArray(list) ? list : []).filter((n) => {
+      if (filters.industry === 'rc' && !isReinforcedConcrete([n.category, n.name].join(' '))) return false;
+      if (!noticeRegionMatch(n, filters.region)) return false;
+      if (!matchesAmount(n.price, filters.amount)) return false;
+      if (filters.status && filters.status !== 'all' && n.status !== filters.status) return false;
+      if (q) {
+        const hay = [n.name, n.no, n.agency, n.category, n.region].join(' ').toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+
+  function sortNotices(list, mode) {
+    const arr = (Array.isArray(list) ? list : []).slice();
+    const key = mode || 'deadline';
+    if (key === 'amount') {
+      arr.sort((a, b) => (b.price || 0) - (a.price || 0));
+    } else if (key === 'recent') {
+      arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    } else {
+      arr.sort((a, b) => {
+        const da = a.deadline ? Date.parse(a.deadline.replace(' ', 'T')) : Infinity;
+        const db = b.deadline ? Date.parse(b.deadline.replace(' ', 'T')) : Infinity;
+        if (da === db) return (b.price || 0) - (a.price || 0);
+        return da - db;
+      });
+    }
+    return arr;
+  }
+
+  /* ---------------------------------------------------------
+     10. 기타
+     --------------------------------------------------------- */
+  function escapeHtml(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /** A값 조회 응답에서 합산항목 금액들을 뽑아 합계를 낸다 */
+  function sumAValueItems(items) {
+    const out = { items: [], total: 0 };
+    (items || []).forEach((it) => {
+      Object.keys(it || {}).forEach((k) => {
+        if (/^(bidNtceNo|bidNtceOrd|rgstDt|inqryDiv)$/i.test(k)) return;
+        if (!/amt|prce|비용|금액/i.test(k)) return;
+        const v = parseAmount(it[k], 1);
+        if (v && v > 0) out.items.push({ key: k, value: v });
+      });
+    });
+    out.total = out.items.reduce((a, b) => a + b.value, 0);
+    return out;
+  }
+
+  /** 개찰업체정보 "업체명^사업자번호^대표^금액^순위" 파싱 */
+  function parseOpengCorpInfo(text) {
+    if (!text) return [];
+    return String(text).split(/[,;\n]/).map((chunk) => {
+      const parts = chunk.split('^').map((s) => s.trim());
+      if (!parts.length || !parts[0]) return null;
+      const nums = parts.filter((p) => /^\d+$/.test(p));
+      const amount = nums.length >= 2 ? Number(nums[1]) : (nums.length === 1 ? Number(nums[0]) : 0);
+      const rank = parts.length >= 5 ? parseInt(parts[4], 10) : 0;
+      return { name: parts[0], bizno: parts[1] || '', amount, rank };
+    }).filter(Boolean);
+  }
+
+  return {
+    parseAmount,
+    formatNumber,
+    groupDigits,
+    formatWon,
+    koreanAmount,
+    shortAmount,
+    amountFromInput,
+    parseDate,
+    daysUntil,
+    ddayLabel,
+    toApiDateTime,
+    isReinforcedConcrete,
+    regionFlags,
+    industryLabel,
+    calcBid,
+    rateTable,
+    applyRounding,
+    historyStats,
+    parseDelimited,
+    detectDelimiter,
+    buildNotices,
+    mapColumns,
+    normalizeHeaderText,
+    mapApiNotice,
+    extractItems,
+    extractTotalCount,
+    extractResultCode,
+    pick,
+    pickNumber,
+    filterNotices,
+    sortNotices,
+    amountBucket,
+    matchesAmount,
+    regionMatch: noticeRegionMatch,
+    STATUS_LABEL,
+    HISTORY_STATUS_LABEL,
+    escapeHtml,
+    uid,
+    simpleHash,
+    sumAValueItems,
+    parseOpengCorpInfo
+  };
+});

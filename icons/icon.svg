@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="입찰 보조">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f2c4d"/>
+      <stop offset="1" stop-color="#2a5585"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <text x="256" y="300" text-anchor="middle" font-family="'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR',system-ui,sans-serif"
+        font-size="268" font-weight="700" fill="#ffffff">입</text>
+  <rect x="164" y="358" width="184" height="26" rx="13" fill="#f5a524"/>
+</svg>

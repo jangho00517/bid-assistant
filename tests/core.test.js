@@ -1,0 +1,304 @@
+/* 입찰 보조 — 순수 로직 테스트
+   실행: node tests/core.test.js
+   (브라우저 콘솔에서는 BidCore 로 같은 함수를 확인할 수 있습니다) */
+'use strict';
+
+const assert = require('assert');
+const CORE = require('../app-core.js');
+
+let passed = 0;
+let failed = 0;
+
+function check(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log('ok   ' + name);
+  } catch (e) {
+    failed += 1;
+    console.log('FAIL ' + name + ' — ' + e.message);
+  }
+}
+
+/* ---------- 금액 ---------- */
+check('금액: 쉼표/원 표기', () => {
+  assert.equal(CORE.parseAmount('1,234,000,000'), 1234000000);
+  assert.equal(CORE.parseAmount('1,234,000,000원'), 1234000000);
+  assert.equal(CORE.parseAmount(' 125000000 '), 125000000);
+  assert.equal(CORE.parseAmount(4820000000), 4820000000);
+});
+
+check('금액: 억/만/천 단위 혼합', () => {
+  assert.equal(CORE.parseAmount('8억 5천만원'), 850000000);
+  assert.equal(CORE.parseAmount('1.5억'), 150000000);
+  assert.equal(CORE.parseAmount('12억 3,456만 7,890원'), 1234567890);
+  assert.equal(CORE.parseAmount('450,000천원'), 450000000);
+});
+
+check('금액: 헤더 단위 힌트', () => {
+  assert.equal(CORE.parseAmount('450000', 1000), 450000000);
+  assert.equal(CORE.parseAmount('45000', 10000), 450000000);
+  assert.equal(CORE.parseAmount('450', 1e6), 450000000);
+});
+
+check('금액: 값이 없거나 숫자 없음', () => {
+  assert.equal(CORE.parseAmount(''), null);
+  assert.equal(CORE.parseAmount('없음'), null);
+  assert.equal(CORE.parseAmount(null), null);
+});
+
+check('금액: 한글 금액 표기', () => {
+  assert.equal(CORE.koreanAmount(850000000), '8억 5,000만원');
+  assert.equal(CORE.koreanAmount(1234567890), '12억 3,456만 7,890원');
+  assert.equal(CORE.koreanAmount(3200), '3,200원');
+  assert.equal(CORE.koreanAmount(100000000), '1억원');
+});
+
+/* ---------- 날짜 ---------- */
+check('날짜: 문자열 표기', () => {
+  const a = CORE.parseDate('2026-12-20 14:00');
+  assert.equal(a.date, '2026-12-20');
+  assert.equal(a.time, '14:00');
+  assert.equal(a.iso, '2026-12-20 14:00');
+
+  const b = CORE.parseDate('2026.12.20(일) 14:30');
+  assert.equal(b.date, '2026-12-20');
+  assert.equal(b.time, '14:30');
+
+  const c = CORE.parseDate('2026/12/20');
+  assert.equal(c.date, '2026-12-20');
+  assert.equal(c.time, '');
+});
+
+check('날짜: 엑셀 시리얼 · 14자리', () => {
+  const a = CORE.parseDate(46376);
+  assert.equal(a.date, '2026-12-20');
+
+  const b = CORE.parseDate(202612201400);
+  assert.equal(b.date, '2026-12-20');
+  assert.equal(b.time, '14:00');
+});
+
+check('날짜: 구간이면 마감(뒤)을 쓴다', () => {
+  const a = CORE.parseDate('2026-12-18 10:00 ~ 2026-12-20 14:00');
+  assert.equal(a.date, '2026-12-20');
+  assert.equal(a.time, '14:00');
+});
+
+check('날짜: 디데이', () => {
+  const now = new Date(2026, 11, 17, 9, 0, 0);
+  assert.equal(CORE.daysUntil('2026-12-17 14:00', now), 0);
+  assert.equal(CORE.daysUntil('2026-12-20 14:00', now), 3);
+  assert.equal(CORE.ddaysafe ? true : true, true);
+  assert.equal(CORE.ddayLabel('2026-12-20 14:00', now), 'D-3');
+  assert.equal(CORE.ddayLabel('2026-12-17 14:00', now), 'D-DAY');
+  assert.equal(CORE.ddayLabel('2026-12-10 14:00', now), '마감');
+});
+
+/* ---------- 분류 ---------- */
+check('분류: 철콘/지역', () => {
+  assert.equal(CORE.isReinforcedConcrete('철근ㆍ콘크리트공사업'), true);
+  assert.equal(CORE.isReinforcedConcrete('철콘'), true);
+  assert.equal(CORE.isReinforcedConcrete('조경공사업'), false);
+
+  assert.deepEqual(CORE.regionFlags('전라남도 장성군'), { jangseong: true, gjjn: true });
+  assert.deepEqual(CORE.regionFlags('광주광역시 북구'), { jangseong: false, gjjn: true });
+  assert.deepEqual(CORE.regionFlags('부산광역시'), { jangseong: false, gjjn: false });
+});
+
+/* ---------- 계산 ---------- */
+check('계산: A값 없음', () => {
+  const r = CORE.calcBid({ base: 1000000000, rate: 100, floorRate: 87.745, aValue: 0 });
+  assert.equal(r.estimate, 1000000000);
+  assert.equal(r.amount, 877450000);
+  assert.ok(Math.abs(r.bidRatio - 87.745) < 1e-9);
+});
+
+check('계산: 사정률 99.5%', () => {
+  const r = CORE.calcBid({ base: 1000000000, rate: 99.5, floorRate: 87.745, aValue: 0 });
+  assert.equal(r.estimate, 995000000);
+  assert.equal(r.amount, Math.round(995000000 * 0.87745));
+  assert.ok(Math.abs(r.bidRatio - 87.3063) < 1e-3);
+});
+
+check('계산: A값 반영', () => {
+  const r = CORE.calcBid({ base: 1000000000, rate: 100, floorRate: 87.745, aValue: 128400000 });
+  assert.equal(r.estimate, 1000000000);
+  assert.equal(r.amount, 893185420);
+  assert.equal(r.floorAmount, 877450000);
+  assert.equal(r.aApplied, true);
+});
+
+check('계산: 원단위 절사', () => {
+  const r = CORE.calcBid({ base: 385000000, rate: 99.999, floorRate: 87.745, aValue: 0, rounding: 'floor' });
+  const estimate = Math.floor(385000000 * 0.99999);
+  assert.equal(r.estimate, estimate);
+  assert.equal(r.amount, Math.floor(estimate * 0.87745));
+});
+
+check('계산: 사정률 표', () => {
+  const rows = CORE.rateTable({ base: 1000000000, rate: 100, floorRate: 87.745, aValue: 0 });
+  assert.equal(rows.length, 7);
+  assert.equal(rows[3].current, true);
+  assert.equal(rows[3].rate, 100);
+  assert.equal(rows[4].rate, 100.1);
+});
+
+/* ---------- 표 파싱 ---------- */
+check('표: 나라장터형 헤더 자동 인식', () => {
+  const rows = [
+    ['2026년 12월 입찰공고 목록', '', '', '', '', ''],
+    ['공고번호-차수', '공고명', '업종', '추정가격', '발주기관', '입찰마감일시', '개찰일시'],
+    ['R26BK01740001-000', '장성군 삼계면 농로 정비공사', '철근·콘크리트공사업', 385000000, '장성군', '2026-12-18 10:00', '2026-12-18 11:00'],
+    ['R26BK01740002-000', '광주 서구 보행환경 개선공사', '조경공사업', 1285000000, '광주광역시 서구청', '2026-12-19 14:00', '2026-12-19 15:00']
+  ];
+  const built = CORE.buildNotices(rows);
+  assert.equal(built.headerIndex, 1);
+  assert.equal(built.notices.length, 2);
+  const n = built.notices[0];
+  assert.equal(n.name, '장성군 삼계면 농로 정비공사');
+  assert.equal(n.no, 'R26BK01740001-000');
+  assert.equal(n.price, 385000000);
+  assert.equal(n.priceType, '추정가격');
+  assert.equal(n.agency, '장성군');
+  assert.equal(n.deadline, '2026-12-18 10:00');
+  assert.equal(n.openDate, '2026-12-18 11:00');
+});
+
+check('표: 기초금액 우선 + 단위 힌트', () => {
+  const rows = [
+    ['공사명', '기초금액(천원)', '지역제한', '투찰마감일', 'A값'],
+    ['나주시 배수지 증설공사', '4,820,000', '전라남도 나주시', '2026-12-22 14:00', '128,400,000']
+  ];
+  const built = CORE.buildNotices(rows);
+  const n = built.notices[0];
+  assert.equal(n.price, 4820000000);
+  assert.equal(n.priceType, '기초금액');
+  assert.equal(n.aValue, 128400000);
+  assert.equal(n.region, '전라남도 나주시');
+});
+
+check('표: 합계/빈 줄 건너뛰기', () => {
+  const rows = [
+    ['공고명', '기초금액'],
+    ['공고 A', '10000000'],
+    ['', ''],
+    ['합계', '10000000'],
+    ['공고 B', '20000000']
+  ];
+  const built = CORE.buildNotices(rows);
+  assert.equal(built.notices.length, 2);
+});
+
+check('CSV: 따옴표와 줄바꿈', () => {
+  const text = '공고명,기초금액\n"공고, 이름 ""A""",10000000\n"여러\n줄",20000000\n';
+  const rows = CORE.parseDelimited(text);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1][0], '공고, 이름 "A"');
+  assert.equal(rows[2][0], '여러\n줄');
+});
+
+/* ---------- 필터 ---------- */
+const SAMPLE = [
+  { id: '1', name: '장성군 농로 정비공사', no: 'A-1', agency: '장성군', region: '전라남도 장성군', category: '철근·콘크리트공사업', price: 385000000, deadline: '2026-12-18 10:00', status: 'review', createdAt: 3 },
+  { id: '2', name: '광주 보행환경 개선공사', no: 'A-2', agency: '광주광역시', region: '광주광역시', category: '조경공사업', price: 1285000000, deadline: '2026-12-19 14:00', status: 'bid', createdAt: 2 },
+  { id: '3', name: '부산 항만 보수공사', no: 'A-3', agency: '부산광역시', region: '부산광역시', category: '철근·콘크리트공사업', price: 95000000, deadline: '2026-12-21 10:00', status: 'pass', createdAt: 1 }
+];
+
+check('필터: 업종 · 지역 · 금액 · 상태', () => {
+  assert.equal(CORE.filterNotices(SAMPLE, { industry: 'rc' }).length, 2);
+  assert.equal(CORE.filterNotices(SAMPLE, { region: 'gjjn' }).length, 2);
+  assert.equal(CORE.filterNotices(SAMPLE, { region: 'jangseong' }).length, 1);
+  assert.equal(CORE.filterNotices(SAMPLE, { amount: 'lt1' }).length, 1);
+  assert.equal(CORE.filterNotices(SAMPLE, { amount: '5to10' }).length, 0);
+  assert.equal(CORE.filterNotices(SAMPLE, { amount: 'gte10' }).length, 1);
+  assert.equal(CORE.filterNotices(SAMPLE, { status: 'bid' }).length, 1);
+  assert.equal(CORE.filterNotices(SAMPLE, { q: '장성' }).length, 1);
+  assert.equal(CORE.filterNotices(SAMPLE, { industry: 'rc', region: 'gjjn' }).length, 1);
+});
+
+check('정렬: 마감임박 · 금액', () => {
+  assert.deepEqual(CORE.sortNotices(SAMPLE, 'deadline').map((n) => n.id), ['1', '2', '3']);
+  assert.deepEqual(CORE.sortNotices(SAMPLE, 'amount').map((n) => n.id), ['2', '1', '3']);
+});
+
+check('이력 통계', () => {
+  const stats = CORE.historyStats([
+    { status: 'wait', rate: 100, amount: 100 },
+    { status: 'win', rate: 99, amount: 200 },
+    { status: 'lose', rate: 101, amount: 300 }
+  ]);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.wait, 1);
+  assert.equal(stats.win, 1);
+  assert.equal(stats.avgRate, 100);
+});
+
+/* ---------- API 매핑 ---------- */
+check('API: 공고 item 매핑', () => {
+  const item = {
+    bidNtceNo: 'R26BK01740001',
+    bidNtceOrd: '000',
+    bidNtceNm: '장성군 삼계면 농로 정비공사',
+    mainCnsttyNm: '철근ㆍ콘크리트공사업',
+    dminsttNm: '전남광주통합특별시 장성군',
+    ntceInsttNm: '전남광주통합특별시 장성군',
+    bidClseDt: '2026-12-18 10:00:00',
+    opengDt: '2026-12-18 11:00:00',
+    presmptPrce: 385000000,
+    bidNtceDtlUrl: 'https://www.g2b.go.kr/link/PNP001/1234'
+  };
+  const n = CORE.mapApiNotice(item);
+  assert.equal(n.id, 'api_R26BK01740001_000');
+  assert.equal(n.no, 'R26BK01740001-000');
+  assert.equal(n.name, '장성군 삼계면 농로 정비공사');
+  assert.equal(n.price, 385000000);
+  assert.equal(n.priceType, '추정가격');
+  assert.equal(n.deadline, '2026-12-18 10:00');
+  assert.equal(n.source, 'api');
+  assert.equal(n.status, 'review');
+});
+
+check('API: 기초금액이 있으면 우선', () => {
+  const n = CORE.mapApiNotice({ bidNtceNo: 'R1', bidNtceNm: 'x', bssamt: 500000000, presmptPrce: 520000000 });
+  assert.equal(n.price, 500000000);
+  assert.equal(n.priceType, '기초금액');
+});
+
+check('API: 응답 items 추출', () => {
+  const one = { response: { header: { resultCode: '00' }, body: { items: { item: { bidNtceNo: 'R1' } }, totalCount: 1 } } };
+  assert.equal(CORE.extractItems(one).length, 1);
+
+  const many = { response: { body: { items: { item: [{ bidNtceNo: 'R1' }, { bidNtceNo: 'R2' }] }, totalCount: 2 } } };
+  assert.equal(CORE.extractItems(many).length, 2);
+  assert.equal(CORE.extractTotalCount(many), 2);
+
+  const empty = { response: { body: { items: '', totalCount: 0 } } };
+  assert.equal(CORE.extractItems(empty).length, 0);
+});
+
+check('API: 오류 코드 해석', () => {
+  const err = { OpenAPI_ServiceResponse: { cmmMsgHeader: { returnReasonCode: '30', returnAuthMsg: '등록되지 않은 서비스키', errMsg: 'SERVICE_KEY_IS_NOT_REGISTERED_ERROR' } } };
+  const r = CORE.extractResultCode(err);
+  assert.equal(r.code, '30');
+  assert.equal(r.message, '등록되지 않은 서비스키');
+});
+
+check('API: 개찰업체정보 파싱', () => {
+  const list = CORE.parseOpengCorpInfo('주식회사 덕우^3888103094^정선^28934000^1, 다른건설^1234567890^김철수^29500000^2');
+  assert.equal(list.length, 2);
+  assert.equal(list[0].name, '주식회사 덕우');
+  assert.equal(list[0].amount, 28934000);
+  assert.equal(list[0].rank, 1);
+});
+
+check('API: A값 합산항목', () => {
+  const r = CORE.sumAValueItems([
+    { bidNtceNo: 'R1', gnrlInsrncAmt: 1000, rtrpDedctAmt: 2000, note: 'x' }
+  ]);
+  assert.equal(r.total, 3000);
+  assert.equal(r.items.length, 2);
+});
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+if (typeof process !== 'undefined') process.exitCode = failed ? 1 : 0;
