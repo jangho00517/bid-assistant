@@ -500,6 +500,9 @@
       const name = String(nameRaw === null || nameRaw === undefined ? '' : nameRaw).trim();
 
       if (headerNameNorm && normalizeHeaderText(name) === headerNameNorm) continue; // 반복 헤더
+      // 합계/총계 행은 어느 열에 있든 건너뛴다 ("No" 열에 '합계'가 오는 양식이 흔하다)
+      const summaryCell = row.some((v) => /^(합계|총계|소계|총합계|합계액|계)$/.test(String(v === null || v === undefined ? '' : v).trim()));
+      if (summaryCell) { result.skipped++; continue; }
       if (/^(합계|총계|소계|계)$/.test(name)) { result.skipped++; continue; }
 
       const price = parseAmount(cell('price'), priceHint);
