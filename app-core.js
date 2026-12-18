@@ -246,6 +246,17 @@
   // 전남 22개 시·군 — 발주처가 익산지방국토관리청 등 다른 지역이어도 현장·공고명에 시·군명만 있는 경우를 잡는다
   const JN_COUNTY_RE = /목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안/;
 
+  /** 공고 한 건의 지역 판단용 텍스트 (지역·발주처·공고명·업종) */
+  function noticeRegionText(n) {
+    const o = n || {};
+    return [o.region, o.agency, o.name, o.category].join(' ');
+  }
+
+  /** 공고가 장성군 공고인지 (지역·발주처·공고명·업종에 '장성' 포함) */
+  function isJangseongNotice(n) {
+    return regionFlags(noticeRegionText(n)).jangseong;
+  }
+
   /** 지역 문자열에서 광주·전남 / 장성 해당 여부 */
   function regionFlags(text) {
     const s = String(text || '');
@@ -764,6 +775,73 @@
     });
   }
 
+  /** 장성군 공고를 목록 맨 위로 올린다. 같은 무리 안에서는 원래 순서를 그대로 지킨다(stable). */
+  function sortNoticesJangseongFirst(list) {
+    const arr = (Array.isArray(list) ? list : []).slice();
+    const top = [];
+    const rest = [];
+    arr.forEach((n) => { (isJangseongNotice(n) ? top : rest).push(n); });
+    return top.concat(rest);
+  }
+
+  /**
+   * 공고 병합용 식별자. 같은 공고번호 + 차수면 같은 공고로 본다.
+   * API 원본 item(bidNtceNo/bidNtceOrd)과 앱에서 만든 공고(noticeNo/noticeOrd, no) 모두 받는다.
+   * 예: bidNtceNo 'R26BK01911993' + bidNtceOrd '000' = no 'R26BK01911993-000'
+   */
+  const NOTICE_OBJ_KEYS = typeof WeakMap === 'function' ? new WeakMap() : null;
+  let noticeObjSeq = 0;
+
+  function objectIdentity(o) {
+    if (NOTICE_OBJ_KEYS) {
+      let k = NOTICE_OBJ_KEYS.get(o);
+      if (!k) {
+        noticeObjSeq += 1;
+        k = 'obj:' + noticeObjSeq;
+        NOTICE_OBJ_KEYS.set(o, k);
+      }
+      return k;
+    }
+    return 'obj:' + String(o.id || '');
+  }
+
+  function noticeIdentity(n) {
+    const o = n || {};
+    const rawNo = String(o.noticeNo || o.bidNtceNo || o.no || '').trim();
+    if (!rawNo) {
+      // 공고번호가 없으면 앱 id 로, 그것도 없으면 객체 자체로 구분한다(여러 건이 한 건으로 합쳐지지 않게)
+      return o.id ? 'id:' + String(o.id) : objectIdentity(o);
+    }
+    const parts = rawNo.split('-');
+    let base = rawNo;
+    let ord = String(o.noticeOrd || o.bidNtceOrd || '').trim();
+    if (parts.length > 1 && /^\d{1,3}$/.test(parts[parts.length - 1])) {
+      base = parts.slice(0, -1).join('-');
+      if (!ord) ord = parts[parts.length - 1];
+    }
+    return 'no:' + base + '#' + (ord || '000').padStart(3, '0');
+  }
+
+  /**
+   * 두 목록을 중복 없이 병합한다. 앞 목록(주 조회 결과)의 공고를 우선하고,
+   * 뒤 목록(보완 조회 결과)에서 처음 보는 공고만 덧붙인다.
+   * 반환: 병합된 배열 (입력 순서 유지)
+   */
+  function mergeUniqueNotices(primary, extra) {
+    const seen = new Set();
+    const out = [];
+    const push = (n) => {
+      if (!n) return;
+      const key = noticeIdentity(n);
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(n);
+    };
+    (Array.isArray(primary) ? primary : []).forEach(push);
+    (Array.isArray(extra) ? extra : []).forEach(push);
+    return out;
+  }
+
   function sortNotices(list, mode) {
     const arr = (Array.isArray(list) ? list : []).slice();
     const key = mode || 'deadline';
@@ -833,6 +911,8 @@
     toApiDateTime,
     isReinforcedConcrete,
     regionFlags,
+    noticeRegionText,
+    isJangseongNotice,
     industryLabel,
     RC_INDUSTRY_NAMES,
     noticeQueryVariants,
@@ -854,6 +934,9 @@
     pickNumber,
     filterNotices,
     sortNotices,
+    sortNoticesJangseongFirst,
+    noticeIdentity,
+    mergeUniqueNotices,
     amountBucket,
     matchesAmount,
     regionMatch: noticeRegionMatch,

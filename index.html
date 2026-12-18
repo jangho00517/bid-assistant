@@ -15,7 +15,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="입찰 보조">
-  <link rel="stylesheet" href="./styles.css?v=1.0.5">
+  <link rel="stylesheet" href="./styles.css?v=1.0.6">
 </head>
 <body>
   <header class="app-header">
@@ -36,7 +36,7 @@
         <div class="card-head">
           <div>
             <h2>나라장터 실시간</h2>
-            <p class="sub">공사 공고를 불러와 철콘 · 광주전남으로 걸러 봅니다</p>
+            <p class="sub">공사 공고를 불러와 철콘 · 광주전남으로 걸러 봅니다. 장성군 공고는 맨 위에 모아 보여줍니다</p>
           </div>
           <span class="pill pill-muted" id="apiBadge">키 미등록</span>
         </div>
@@ -85,6 +85,9 @@
             <option value="amount">금액높은순</option>
             <option value="recent">최근등록순</option>
           </select>
+        </div>
+        <div class="chip-row quick-row">
+          <button class="chip chip-jangseong" id="chipJangseong" type="button" aria-pressed="false">📍 장성군만</button>
         </div>
         <div class="select-grid">
           <label class="mini-field"><span>업종</span>
@@ -326,8 +329,8 @@
   <div class="modal-root" id="modalRoot" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
-  <script src="./app-core.js?v=1.0.5" defer></script>
-  <script src="./app-api.js?v=1.0.5" defer></script>
-  <script src="./app.js?v=1.0.5" defer></script>
+  <script src="./app-core.js?v=1.0.6" defer></script>
+  <script src="./app-api.js?v=1.0.6" defer></script>
+  <script src="./app.js?v=1.0.6" defer></script>
 </body>
 </html>

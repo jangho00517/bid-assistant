@@ -7,7 +7,7 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.5';
+  const APP_VERSION = '1.0.6';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -188,6 +188,7 @@
     const days = CORE.daysUntil(n.deadline);
     const urgent = days !== null && days >= 0 && days <= 2 && n.status === 'review';
     const cls = ['notice'];
+    if (flags.jangseong) cls.push('is-jangseong');
     if (urgent) cls.push('is-urgent');
     if (n.status === 'pass') cls.push('is-pass');
     if (n.status === 'bid') cls.push('is-bid');
@@ -213,7 +214,7 @@
       '<div class="notice-top">' +
         '<span class="pill ' + (SOURCE_CLASS[n.source] || 'pill-muted') + '">' + (SOURCE_LABEL[n.source] || '직접') + '</span>' +
         (rc ? '<span class="pill pill-blue">철콘</span>' : '') +
-        (flags.jangseong ? '<span class="pill pill-muted">장성</span>' : (flags.gjjn ? '<span class="pill pill-muted">광주·전남</span>' : '')) +
+        (flags.jangseong ? '<span class="pill pill-jangseong">📍 장성군</span>' : (flags.gjjn ? '<span class="pill pill-muted">광주·전남</span>' : '')) +
         '<span class="pill ' + (STATUS_CLASS[n.status] || 'pill-muted') + '">' + (CORE.STATUS_LABEL[n.status] || '검토중') + '</span>' +
         '<h3 class="notice-title">' + esc(n.name) + '</h3>' +
         (metaBits.length ? '<p class="notice-meta">' + metaBits.join(' · ') + '</p>' : '') +
@@ -236,11 +237,32 @@
     '</article>';
   }
 
+  /** `장성군만` 빠른 토글을 현재 지역 필터와 맞춘다 */
+  function syncQuickFilter() {
+    const chip = $('#chipJangseong');
+    if (!chip) return;
+    const on = filters.region === 'jangseong';
+    chip.classList.toggle('is-on', on);
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
   function renderNotices() {
-    const list = CORE.sortNotices(CORE.filterNotices(db.notices, filters), sortMode);
+    syncQuickFilter();
+    // 필터 → 정렬 → 장성군 공고는 항상 맨 위
+    const list = CORE.sortNoticesJangseongFirst(CORE.sortNotices(CORE.filterNotices(db.notices, filters), sortMode));
     const total = db.notices.length;
-    $('#listCount').textContent = list.length + '건' + (list.length !== total ? ' / 전체 ' + total + '건' : '');
-    $('#noticeEmpty').hidden = list.length > 0;
+    const jangCount = list.filter(CORE.isJangseongNotice).length;
+    $('#listCount').textContent = list.length + '건' + (list.length !== total ? ' / 전체 ' + total + '건' : '') +
+      (jangCount && filters.region !== 'jangseong' ? ' · 📍 장성군 ' + jangCount + '건' : '');
+    const empty = $('#noticeEmpty');
+    empty.hidden = list.length > 0;
+    if (!list.length) {
+      empty.innerHTML = !total
+        ? '아직 공고가 없습니다.<br>엑셀을 올리거나 <b>실시간 공고 불러오기를</b> 눌러 보세요.'
+        : (filters.region === 'jangseong'
+          ? '장성군 공고가 아직 없습니다.<br>‘실시간 공고 불러오기’로 최근 공고를 받아 보세요.'
+          : '조건에 맞는 공고가 없습니다.<br><b>필터 초기화</b>를 눌러 보세요.');
+    }
 
     const shown = list.slice(0, renderLimit);
     let html = shown.map(noticeCard).join('');
@@ -842,11 +864,14 @@
       const notes = [];
       if (wantRc) notes.push(industryApplied ? '철콘 업종검색 적용' : '업종검색 안 됨 — 철콘 조건은 풀었습니다');
       if (!res.closeExcluded) notes.push('마감 공고 포함');
+      if (res.jangseongAdded > 0) notes.push('장성군 보완 ' + res.jangseongAdded + '건 추가');
+      if (res.jangseongError) notes.push('장성군 보완 조회 실패');
       apiStatus('불러왔습니다 · 전체 ' + mapped.length + '건 / 조건 일치 ' + filtered.length + '건' +
         (notes.length ? ' · ' + notes.join(' · ') : ''), 'ok');
       apiReady();
       showApiPreview(mapped, filtered, res.totalCount || mapped.length, {
-        wantRc: wantRc, wantRgn: wantRgn, industryApplied: industryApplied, closeExcluded: !!res.closeExcluded
+        wantRc: wantRc, wantRgn: wantRgn, industryApplied: industryApplied, closeExcluded: !!res.closeExcluded,
+        jangseongAdded: res.jangseongAdded || 0, jangseongError: res.jangseongError || ''
       });
     } catch (e) {
       console.error(e);
@@ -863,11 +888,15 @@
     const cond = [];
     if (m.wantRc) cond.push(m.industryApplied ? '철콘(업종검색)' : '철콘(목록에서 확인)');
     if (m.wantRgn) cond.push('광주·전남');
-    const sample = (filtered.length ? filtered : all).slice(0, 6);
+    const sample = CORE.sortNoticesJangseongFirst(filtered.length ? filtered : all).slice(0, 6);
     const listHtml = sample.map((n) =>
-      '<li><span class="k">' + esc(n.name) + '</span><span class="v">' + esc(moneyText(n.price)) + '</span></li>').join('');
+      '<li><span class="k">' + (CORE.isJangseongNotice(n) ? '📍 ' : '') + esc(n.name) + '</span><span class="v">' + esc(moneyText(n.price)) + '</span></li>').join('');
+    const jangCount = filtered.filter((n) => CORE.isJangseongNotice(n)).length;
     const hint = [];
     if (!all.length) hint.push('조회된 공고가 없습니다. 기간을 늘리거나 마감 포함 여부를 확인해 보세요.');
+    if (jangCount) hint.push('장성군 공고 ' + jangCount + '건은 목록 맨 위에 고정됩니다.');
+    if (m.jangseongAdded) hint.push('업종·지역 조건에서 빠질 수 있는 장성군 공고 ' + m.jangseongAdded + '건을 수요기관으로 한 번 더 찾아 더했습니다.');
+    if (m.jangseongError) hint.push('장성군 보완 조회는 실패했지만 위 결과는 정상입니다.');
     if (m.wantRc && !m.industryApplied) hint.push('나라장터 업종검색이 되지 않아 철콘 조건 없이 받았습니다. 목록에서 업종을 확인해 주세요.');
     if (m.wantRc && m.industryApplied) hint.push('목록에 면허 정보가 없는 공고는 ‘철근콘크리트만’을 해제하면 함께 보입니다.');
     openModal({
@@ -1196,12 +1225,17 @@
     });
 
     // 필터
-    const rerender = () => { renderLimit = 60; renderNotices(); };
+    const rerender = () => { renderLimit = 60; syncQuickFilter(); renderNotices(); };
     $('#searchInput').addEventListener('input', (e) => { filters.q = e.target.value; rerender(); });
     $('#filterIndustry').addEventListener('change', (e) => { filters.industry = e.target.value; rerender(); });
     $('#filterRegion').addEventListener('change', (e) => { filters.region = e.target.value; rerender(); });
     $('#filterAmount').addEventListener('change', (e) => { filters.amount = e.target.value; rerender(); });
     $('#filterStatus').addEventListener('change', (e) => { filters.status = e.target.value; rerender(); });
+    $('#chipJangseong').addEventListener('click', () => {
+      filters.region = filters.region === 'jangseong' ? 'all' : 'jangseong';
+      $('#filterRegion').value = filters.region;
+      rerender();
+    });
     $('#sortSelect').addEventListener('change', (e) => { sortMode = e.target.value; renderNotices(); });
     $('#btnResetFilter').addEventListener('click', () => {
       filters = { industry: db.settings.industry || 'all', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };

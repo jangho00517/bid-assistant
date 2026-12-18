@@ -184,6 +184,9 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  /** 장성군 전용 보완 조회의 수요기관명 */
+  const JANGSEONG_DMINSTT = '장성군';
+
   /** 키 확인용: 가장 가벼운 호출 1건 */
   async function testKey(ctx) {
     const now = new Date();
@@ -196,6 +199,33 @@
       inqryEndDt: CORE.toApiDateTime(now)
     }, ctx);
     return { ok: true, totalCount: res.totalCount, message: '정상 연결되었습니다.' };
+  }
+
+  /**
+   * 수요기관이 장성군인 공고를 따로 조회한다.
+   * 업종 검색(철콘)에서는 주공종이 토목·건축 등으로 잡힌 공고가 빠지므로,
+   * 수요기관명으로 한 번 더 받아 병합해 장성군 공고가 누락되지 않게 한다.
+   * (마감 공고는 제외 — bidClseExcpYn=Y)
+   */
+  async function fetchJangseongNotices(op, paramsBase, ctx, maxPages) {
+    const params = Object.assign({}, paramsBase, {
+      dminsttNm: JANGSEONG_DMINSTT,
+      bidClseExcpYn: 'Y'
+    });
+    const limit = Math.min(Math.max(1, maxPages || 1), 3);
+    const out = [];
+    let totalCount = 0;
+    let page = 0;
+    while (page < limit) {
+      page += 1;
+      const res = await request('bid', op, Object.assign({ pageNo: page }, params), ctx);
+      totalCount = res.totalCount || totalCount;
+      if (!res.items.length) break;
+      out.push.apply(out, res.items);
+      if (!totalCount || out.length >= totalCount) break;
+      await sleep(120);
+    }
+    return { items: out, totalCount: totalCount || out.length, pages: page, params };
   }
 
   /** 최근 N일 공사 입찰공고 목록 (등록일시 기준)
@@ -253,8 +283,27 @@
       variantsTried: tried
     };
 
+    // 장성군 보완 조회 — 실패해도 메인 결과는 그대로 돌려준다.
+    const mergeJangseong = async () => {
+      const info = { jangseongCount: 0, jangseongAdded: 0, jangseongError: '' };
+      try {
+        const res = await fetchJangseongNotices(OP, paramsBase, options, maxPages);
+        info.jangseongCount = res.items.length;
+        info.jangseongParams = res.params;
+        return { items: res.items, meta: info };
+      } catch (e) {
+        info.jangseongError = e.message || '장성군 보완 조회 실패';
+        return { items: [], meta: info };
+      }
+    };
+
     if (!chosen || !first) {
-      return Object.assign({ items: [], totalCount: 0, pages: 1, mode: 'empty' }, meta);
+      const j = await mergeJangseong();
+      return Object.assign(
+        { items: j.items, totalCount: j.items.length, pages: 0, mode: j.items.length ? 'jangseong' : 'empty' },
+        meta,
+        j.meta
+      );
     }
 
     const all = first.items.slice();
@@ -280,7 +329,20 @@
     const mode = meta.industryApplied
       ? (meta.closeExcluded ? 'industry' : 'industry-all')
       : (meta.closeExcluded ? 'all-open' : 'all');
-    return Object.assign({ items: all, totalCount: totalCount || all.length, pages: page, mode }, meta);
+
+    const merged = await mergeJangseong();
+    const items = CORE.mergeUniqueNotices(all, merged.items);
+    return Object.assign(
+      {
+        items,
+        totalCount: Math.max(totalCount || 0, items.length),
+        pages: page,
+        mode
+      },
+      meta,
+      merged.meta,
+      { jangseongAdded: Math.max(0, items.length - all.length) }
+    );
   }
 
   function windowAround(notice) {

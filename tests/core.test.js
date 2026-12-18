@@ -239,6 +239,68 @@ check('정렬: 마감임박 · 금액', () => {
   assert.deepEqual(CORE.sortNotices(SAMPLE, 'amount').map((n) => n.id), ['2', '1', '3']);
 });
 
+/* ---------- 장성군 우선 · 병합 ---------- */
+check('분류: 장성군 공고 판별', () => {
+  assert.equal(CORE.isJangseongNotice({ name: '장성군 삼계면 농로 정비공사' }), true);
+  assert.equal(CORE.isJangseongNotice({ agency: '전남광주통합특별시 장성군' }), true);
+  assert.equal(CORE.isJangseongNotice({ region: '전라남도 장성군' }), true);
+  assert.equal(CORE.isJangseongNotice({ name: '덕진초 특별교실 증축공사', agency: '전남광주교육청', region: '전남광주' }), false);
+  assert.equal(CORE.isJangseongNotice({}), false);
+});
+
+check('정렬: 장성군 공고를 맨 위로 (원래 순서 유지)', () => {
+  const list = [
+    { id: 'g1', name: '광주 보행환경 개선공사', agency: '광주광역시', region: '광주광역시' },
+    { id: 'j1', name: '장성군 삼계면 농로 정비공사', agency: '장성군', region: '전라남도 장성군' },
+    { id: 'g2', name: '나주시 배수지 증설공사', agency: '나주시', region: '전라남도 나주시' },
+    { id: 'j2', name: '황룡면 하천 호안 보수공사', agency: '전남광주통합특별시 장성군', region: '' }
+  ];
+  const top = CORE.sortNoticesJangseongFirst(list);
+  assert.deepEqual(top.map((n) => n.id), ['j1', 'j2', 'g1', 'g2']);
+  // 원본 배열은 건드리지 않는다
+  assert.deepEqual(list.map((n) => n.id), ['g1', 'j1', 'g2', 'j2']);
+  // 장성군이 없으면 순서 그대로
+  assert.deepEqual(CORE.sortNoticesJangseongFirst([list[0], list[2]]).map((n) => n.id), ['g1', 'g2']);
+  assert.deepEqual(CORE.sortNoticesJangseongFirst([]), []);
+});
+
+check('정렬: 마감임박 정렬 뒤에도 장성군은 맨 위', () => {
+  const list = CORE.sortNotices(SAMPLE, 'deadline');
+  const top = CORE.sortNoticesJangseongFirst(list);
+  assert.deepEqual(top.map((n) => n.id), ['1', '2', '3']);
+  const mixed = CORE.sortNotices([
+    { id: 'a', name: '부산 항만 보수공사', deadline: '2026-12-18 10:00', price: 1 },
+    { id: 'b', name: '장성군 농로 정비공사', deadline: '2026-12-25 10:00', price: 1 }
+  ], 'deadline');
+  assert.deepEqual(CORE.sortNoticesJangseongFirst(mixed).map((n) => n.id), ['b', 'a']);
+});
+
+check('병합: 공고번호+차수로 중복 제거', () => {
+  const main = [
+    { id: 'api_R1_000', name: '공고1', noticeNo: 'R1', noticeOrd: '000', no: 'R1-000' },
+    { id: 'api_R2_000', name: '공고2', noticeNo: 'R2', noticeOrd: '000', no: 'R2-000' }
+  ];
+  // R1 은 주 조회에도 있고 보완 조회에도 있음(값이 다름) → 주 조회 것을 쓴다
+  const extra = [
+    { id: 'api_R1_000', name: '공고1(보완)', noticeNo: 'R1', noticeOrd: '000', no: 'R1-000' },
+    { id: 'api_R3_000', name: '장성군 공고3', noticeNo: 'R3', noticeOrd: '000', no: 'R3-000' }
+  ];
+  const merged = CORE.mergeUniqueNotices(main, extra);
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].name, '공고1');
+  assert.equal(merged[2].name, '장성군 공고3');
+  // noticeNo 없이 no 만 있어도 같은 공고로 본다
+  const dup = CORE.mergeUniqueNotices([{ id: 'x', no: 'R7-001' }], [{ id: 'y', no: 'R7-001' }]);
+  assert.equal(dup.length, 1);
+  assert.equal(dup[0].id, 'x');
+  // 차수가 다르면 다른 공고
+  const ords = CORE.mergeUniqueNotices([{ id: 'p', no: 'R8-000' }], [{ id: 'q', no: 'R8-001' }]);
+  assert.equal(ords.length, 2);
+  // 빈 목록·빈 값 방어
+  assert.deepEqual(CORE.mergeUniqueNotices(null, undefined), []);
+  assert.equal(CORE.mergeUniqueNotices([{ id: 'only' }], []).length, 1);
+});
+
 check('필터: 현장·지역이 전남 시·군만 있어도 광주·전남', () => {
   const list = [
     { id: 'a', name: '국도19호선 모아(상) 곡선반경축소 개선공사', no: 'R26BK01903974-000', agency: '국토교통부 익산지방국토관리청 순천국토관리사무소', region: '전남광주', category: '토목공사업', price: 224857000, deadline: '2026-12-21 10:00', status: 'review' },

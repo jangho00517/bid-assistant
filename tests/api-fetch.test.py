@@ -134,7 +134,7 @@ function (url) {
 res2, err2, calls2 = run(route_industry_ok, "{key:'KEY', days:3, wantIndustry:true, numOfRows:500}")
 check('업종 후보가 결과를 주면 채택', err2 is None and res2 and len(res2['items']) == 1, (err2,))
 check('업종 검색 적용으로 표시', res2 and res2['industryApplied'] is True and res2['mode'] == 'industry', res2 and res2['mode'])
-check('채택되면 추가 호출 없음(1회)', len(calls2) == 1, calls2)
+check('업종 후보를 채택하면 메인 조회는 1회만(보완 조회 별도)', len(calls2) == 2 and 'dminsttNm=' not in calls2[0], [c[:120] for c in calls2])
 
 # 3) 파라미터 오류(코드 10, XML) 응답도 방어적으로 다음 후보로 넘어감
 xml_err = '<?xml version="1.0" encoding="UTF-8"?><OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR</errMsg><returnAuthMsg>잘못된 요청 파라미터</returnAuthMsg><returnReasonCode>10</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>'
@@ -165,7 +165,7 @@ check('기간 7일 초과 요청이 7일로 줄어듦', span_days is not None an
 # 5) 페이지네이션: 서버가 요청보다 적게(400행) 줘도 totalCount(1200) 만큼 받는다
 route_pages = r"""
 function (url) {
-  var m = /pageNo=(\\d+)/.exec(url);
+  var m = /pageNo=(\d+)/.exec(url);
   var p = m ? Number(m[1]) : 1;
   if (p > 3) { return { body: '%s' }; }
   var items = [];
@@ -177,9 +177,83 @@ function (url) {
 """ % json.dumps(body([], 1200), ensure_ascii=False)
 
 res5, err5, calls5 = run(route_pages, "{key:'KEY', days:7, wantIndustry:true, numOfRows:500}")
+main_calls5 = [c for c in calls5 if 'dminsttNm=' not in c]
 check('totalCount 만큼 페이지를 넘겨 받는다', err5 is None and res5 and len(res5['items']) == 1200, (err5, res5 and len(res5['items'])))
-check('필요한 만큼만 호출(3회)', len(calls5) == 3, len(calls5))
-check('페이지마다 같은 조건 유지', all('getBidPblancListInfoCnstwkPPSSrch02' in c and 'indstrytyNm=' in c for c in calls5), [c[:120] for c in calls5])
+check('메인 조회는 필요한 만큼만 호출(3회)', len(main_calls5) == 3, len(main_calls5))
+check('페이지마다 같은 조건 유지', all('getBidPblancListInfoCnstwkPPSSrch02' in c and 'indstrytyNm=' in c for c in main_calls5), [c[:120] for c in main_calls5])
+
+# 6) 장성군 보완 조회: 수요기관(dminsttNm=장성군)으로 한 번 더 받아 중복 없이 병합
+ITEM_C = {'bidNtceNo': 'R26BK01920001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 북하면 농로 정비공사',
+          'dminsttNm': '장성군', 'mainCnsttyNm': '토목공사업', 'cnstrtsiteRgnNm': '전남광주', 'presmptPrce': '180000000',
+          'bidClseDt': '2026-12-24 10:00:00'}
+
+route_jangseong = r"""
+function (url) {
+  if (url.indexOf('dminsttNm=') >= 0) {
+    return { body: %s };
+  }
+  return { body: %s };
+}
+""" % (json.dumps(body([ITEM_A, ITEM_C], 2), ensure_ascii=False),
+        json.dumps(body([ITEM_A], 1), ensure_ascii=False))
+
+res6, err6, calls6 = run(route_jangseong, "{key:'KEY', days:7, wantIndustry:true, numOfRows:500}")
+check('장성군 보완 조회를 별도로 1회 호출', err6 is None and any('dminsttNm=장성군' in c for c in calls6), [c[:160] for c in calls6])
+check('장성군 보완 호출도 PPSSrch02 + 마감제외', any('dminsttNm=장성군' in c and 'getBidPblancListInfoCnstwkPPSSrch02' in c and 'bidClseExcpYn=Y' in c for c in calls6), [c for c in calls6 if 'dminsttNm=' in c])
+check('보완 조회 결과를 중복 없이 병합', res6 and len(res6['items']) == 2, res6 and [i.get('bidNtceNo') for i in res6['items']])
+check('이미 받은 공고는 한 번만', res6 and sum(1 for i in res6['items'] if i.get('bidNtceNo') == ITEM_A['bidNtceNo']) == 1, res6 and res6['items'])
+check('보완으로 더해진 건수 보고', res6 and res6['jangseongAdded'] == 1 and res6['jangseongCount'] == 2, res6 and (res6['jangseongAdded'], res6['jangseongCount']))
+main_call6 = [c for c in calls6 if 'dminsttNm=' not in c][0]
+jang_call6 = [c for c in calls6 if 'dminsttNm=' in c][0]
+mb = re.search(r'inqryBgnDt=(\d{12})', main_call6)
+jb = re.search(r'inqryBgnDt=(\d{12})', jang_call6)
+check('보완 조회는 메인과 같은 기간으로 요청', bool(mb and jb and mb.group(1) == jb.group(1)), (mb and mb.group(1), jb and jb.group(1)))
+
+# 7) 보완 조회가 실패해도 메인 결과는 그대로
+route_jangseong_error = r"""
+function (url) {
+  if (url.indexOf('dminsttNm=') >= 0) { return { body: %s }; }
+  return { body: %s };
+}
+""" % (json.dumps(xml_err, ensure_ascii=False), json.dumps(body([ITEM_A, ITEM_B], 2), ensure_ascii=False))
+
+res7, err7, calls7 = run(route_jangseong_error, "{key:'KEY', days:7, wantIndustry:true, numOfRows:500}")
+check('장성군 보완 실패해도 메인 결과 유지', err7 is None and res7 and len(res7['items']) == 2, (err7, res7 and len(res7['items'])))
+check('보완 실패는 오류 메시지로만 남김', res7 and bool(res7['jangseongError']) and res7['jangseongAdded'] == 0, res7 and res7['jangseongError'])
+
+# 8) 메인 조회가 0건이어도 장성군 보완 결과가 있으면 보여 준다
+route_main_empty = r"""
+function (url) {
+  if (url.indexOf('dminsttNm=') >= 0) { return { body: %s }; }
+  return { body: '{"response":{"header":{"resultCode":"00"},"body":{"items":"","totalCount":0}}}' };
+}
+""" % json.dumps(body([ITEM_C], 1), ensure_ascii=False)
+
+res8, err8, calls8 = run(route_main_empty, "{key:'KEY', days:7, wantIndustry:true, numOfRows:500}")
+check('메인 0건이어도 장성군 공고는 살린다', err8 is None and res8 and len(res8['items']) == 1 and res8['mode'] == 'jangseong', (err8, res8 and (len(res8['items']), res8['mode'])))
+
+# 9) 장성군 보완 조회도 페이지 끝까지 받아 오는지 (보완 전용 응답)
+route_jangseong_pages = r"""
+function (url) {
+  if (url.indexOf('dminsttNm=') < 0) {
+    return { body: %s };
+  }
+  var m = /pageNo=(\d+)/.exec(url);
+  var p = m ? Number(m[1]) : 1;
+  if (p > 2) { return { body: '{"response":{"header":{"resultCode":"00"},"body":{"items":"","totalCount":600}}}' }; }
+  var items = [];
+  for (var i = 0; i < 400; i++) {
+    items.push({ bidNtceNo: 'J' + p + '_' + i, bidNtceOrd: '000', bidNtceNm: '장성 공고 ' + p + '-' + i });
+  }
+  return { body: JSON.stringify({ response: { header: { resultCode: '00' }, body: { items: { item: items }, totalCount: 600, pageNo: p, numOfRows: 500 } } }) };
+}
+""" % json.dumps(body([ITEM_A], 1), ensure_ascii=False)
+
+res9, err9, calls9 = run(route_jangseong_pages, "{key:'KEY', days:7, wantIndustry:true, numOfRows:500}")
+jang_calls9 = [c for c in calls9 if 'dminsttNm=' in c]
+check('장성군 보완도 totalCount 만큼(넘을 때까지) 받는다', err9 is None and res9 and len(res9['items']) == 801, (err9, res9 and len(res9['items'])))
+check('보완 페이지네이션 호출 2회', len(jang_calls9) == 2, len(jang_calls9))
+check('보완 페이지도 같은 조건 유지', all('dminsttNm=장성군' in c and 'bidClseExcpYn=Y' in c for c in jang_calls9), [c[:200] for c in jang_calls9])
 
 print()
 print('FAILED:', FAIL if FAIL else 'none')
