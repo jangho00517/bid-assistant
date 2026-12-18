@@ -7,17 +7,19 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.6';
+  const APP_VERSION = '1.0.7';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.prototype.slice.call((root || document).querySelectorAll(sel));
   const esc = CORE.escapeHtml;
 
-  const DEFAULT_SETTINGS = { industry: 'all', region: 'all', floorRate: 87.745, rate: 100, rounding: 'round' };
+  // v1.0.7: 기본 업종 필터를 '철콘 단독 투찰만'(solo)으로 둔다. 저장 데이터 구조 버전
+  const DB_VERSION = 2;
+  const DEFAULT_SETTINGS = { industry: 'solo', region: 'all', floorRate: 87.745, rate: 100, rounding: 'round' };
 
   let db = null;
-  let filters = { industry: 'all', region: 'all', amount: 'all', status: 'all', q: '' };
+  let filters = { industry: 'solo', region: 'all', amount: 'all', status: 'all', q: '' };
   let sortMode = 'deadline';
   let renderLimit = 60;
   let apiDays = 3;
@@ -33,7 +35,7 @@
      --------------------------------------------------------- */
   function emptyDb() {
     return {
-      version: 1,
+      version: DB_VERSION,
       notices: [],
       history: [],
       settings: Object.assign({}, DEFAULT_SETTINGS),
@@ -48,7 +50,7 @@
       if (!raw) return emptyDb();
       const parsed = JSON.parse(raw);
       const base = emptyDb();
-      return {
+      const out = {
         version: parsed.version || 1,
         notices: Array.isArray(parsed.notices) ? parsed.notices : [],
         history: Array.isArray(parsed.history) ? parsed.history : [],
@@ -56,6 +58,12 @@
         calc: parsed.calc || null,
         ui: Object.assign(base.ui, parsed.ui || {})
       };
+      // v1.0.6 → v1.0.7: 기본 업종 필터를 '철콘 단독 투찰만'(solo)으로 옮긴다
+      if (!parsed.version || parsed.version < 2) {
+        if (out.settings.industry === 'all' || !out.settings.industry) out.settings.industry = 'solo';
+        out.version = DB_VERSION;
+      }
+      return out;
     } catch (e) {
       console.warn('저장 데이터를 읽지 못했습니다.', e);
       return emptyDb();
@@ -180,6 +188,27 @@
   const SOURCE_CLASS = { api: 'pill-blue', excel: 'pill-muted', sample: 'pill-accent', manual: 'pill-muted' };
   const STATUS_CLASS = { review: 'pill-muted', bid: 'pill-green', pass: 'pill-red' };
 
+  /** 공고 카드의 면허·지역 확인 한 줄 (v1.0.7) */
+  function eligibilityLine(n) {
+    const st = n.soloStatus;
+    if (st === 'eligible') {
+      const parts = ['✅ 철콘 단독 가능'];
+      if (n.licenseSummary) parts.push('면허: ' + n.licenseSummary);
+      if (n.regionSummary) parts.push('지역제한: ' + n.regionSummary);
+      return { cls: 'is-ok', text: parts.join(' · ') };
+    }
+    if (st === 'complex') {
+      return { cls: 'is-warn', text: '⚠️ 복합면허·타업종 필수' + (n.licenseSummary ? ' · ' + n.licenseSummary : '') + (n.regionSummary ? ' · 지역제한: ' + n.regionSummary : '') };
+    }
+    if (st === 'other') {
+      return { cls: 'is-no', text: '⛔ 철콘 면허 아님' + (n.licenseSummary ? ' · ' + n.licenseSummary : '') + (n.regionSummary ? ' · 지역제한: ' + n.regionSummary : '') };
+    }
+    if (st === 'unknown') {
+      return { cls: 'is-unknown', text: '❔ 면허제한 미확인' + (n.regionSummary ? ' · 지역제한: ' + n.regionSummary : '') };
+    }
+    return null;
+  }
+
   function noticeCard(n) {
     const text = [n.region, n.agency, n.name, n.category].join(' ');
     const flags = CORE.regionFlags(text);
@@ -192,6 +221,7 @@
     if (urgent) cls.push('is-urgent');
     if (n.status === 'pass') cls.push('is-pass');
     if (n.status === 'bid') cls.push('is-bid');
+    if (n.soloStatus === 'eligible') cls.push('is-solo');
 
     const metaBits = [];
     if (n.no) metaBits.push(esc(n.no));
@@ -210,10 +240,20 @@
       '<button type="button" data-act="status" data-status="' + s + '" class="' + (n.status === s ? 'is-on' : '') + '">' +
       CORE.STATUS_LABEL[s] + '</button>').join('');
 
+    // 면허 배지: 확인된 결과가 있으면 그걸 우선 표시
+    let rcPill = '';
+    if (n.soloStatus === 'eligible') rcPill = '<span class="pill pill-green">✅ 철콘 단독</span>';
+    else if (n.soloStatus === 'complex') rcPill = '<span class="pill pill-red">복합면허</span>';
+    else if (n.soloStatus === 'other') rcPill = '<span class="pill pill-muted">타업종</span>';
+    else if (n.soloStatus === 'unknown') rcPill = '<span class="pill pill-muted">미확인</span>';
+    else if (rc) rcPill = '<span class="pill pill-blue">철콘</span>';
+
+    const elig = eligibilityLine(n);
+
     return '<article class="' + cls.join(' ') + '" data-id="' + esc(n.id) + '">' +
       '<div class="notice-top">' +
         '<span class="pill ' + (SOURCE_CLASS[n.source] || 'pill-muted') + '">' + (SOURCE_LABEL[n.source] || '직접') + '</span>' +
-        (rc ? '<span class="pill pill-blue">철콘</span>' : '') +
+        rcPill +
         (flags.jangseong ? '<span class="pill pill-jangseong">📍 장성군</span>' : (flags.gjjn ? '<span class="pill pill-muted">광주·전남</span>' : '')) +
         '<span class="pill ' + (STATUS_CLASS[n.status] || 'pill-muted') + '">' + (CORE.STATUS_LABEL[n.status] || '검토중') + '</span>' +
         '<h3 class="notice-title">' + esc(n.name) + '</h3>' +
@@ -224,6 +264,7 @@
         (n.aValue ? '<span class="notice-meta"> · A값 ' + esc(CORE.formatNumber(n.aValue)) + '원</span>' : '') +
       '</div>' +
       '<div class="notice-dday">' + deadlineText + (n.method ? '<span class="notice-meta"> · ' + esc(n.method) + '</span>' : '') + '</div>' +
+      (elig ? '<p class="notice-elig ' + elig.cls + '">' + esc(elig.text) + '</p>' : '') +
       '<div class="notice-actions">' +
         '<button class="btn btn-primary btn-sm" type="button" data-act="calc">계산기로</button>' +
         apiBtns +
@@ -237,13 +278,20 @@
     '</article>';
   }
 
-  /** `장성군만` 빠른 토글을 현재 지역 필터와 맞춘다 */
+  /** `장성군만` · `복합면허 포함` 빠른 토글을 현재 필터와 맞춘다 */
   function syncQuickFilter() {
     const chip = $('#chipJangseong');
-    if (!chip) return;
-    const on = filters.region === 'jangseong';
-    chip.classList.toggle('is-on', on);
-    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (chip) {
+      const on = filters.region === 'jangseong';
+      chip.classList.toggle('is-on', on);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const chipCplx = $('#chipIncludeComplex');
+    if (chipCplx) {
+      const on2 = filters.industry === 'rc';
+      chipCplx.classList.toggle('is-on', on2);
+      chipCplx.setAttribute('aria-pressed', on2 ? 'true' : 'false');
+    }
   }
 
   function renderNotices() {
@@ -252,16 +300,20 @@
     const list = CORE.sortNoticesJangseongFirst(CORE.sortNotices(CORE.filterNotices(db.notices, filters), sortMode));
     const total = db.notices.length;
     const jangCount = list.filter(CORE.isJangseongNotice).length;
+    const soloCount = list.filter((n) => n.soloEligible === true).length;
     $('#listCount').textContent = list.length + '건' + (list.length !== total ? ' / 전체 ' + total + '건' : '') +
-      (jangCount && filters.region !== 'jangseong' ? ' · 📍 장성군 ' + jangCount + '건' : '');
+      (jangCount && filters.region !== 'jangseong' ? ' · 📍 장성군 ' + jangCount + '건' : '') +
+      (soloCount && filters.industry !== 'solo' ? ' · ✅ 철콘 단독 ' + soloCount + '건' : '');
     const empty = $('#noticeEmpty');
     empty.hidden = list.length > 0;
     if (!list.length) {
       empty.innerHTML = !total
         ? '아직 공고가 없습니다.<br>엑셀을 올리거나 <b>실시간 공고 불러오기를</b> 눌러 보세요.'
-        : (filters.region === 'jangseong'
-          ? '장성군 공고가 아직 없습니다.<br>‘실시간 공고 불러오기’로 최근 공고를 받아 보세요.'
-          : '조건에 맞는 공고가 없습니다.<br><b>필터 초기화</b>를 눌러 보세요.');
+        : (filters.industry === 'solo'
+          ? '‘철콘 단독 투찰만’ 조건에 맞는 공고가 없습니다.<br><b>복합면허·미확인 포함</b>을 켜거나 <b>필터 초기화</b>를 눌러 보세요.'
+          : (filters.region === 'jangseong'
+            ? '장성군 공고가 아직 없습니다.<br>‘실시간 공고 불러오기’로 최근 공고를 받아 보세요.'
+            : '조건에 맞는 공고가 없습니다.<br><b>필터 초기화</b>를 눌러 보세요.'));
     }
 
     const shown = list.slice(0, renderLimit);
@@ -470,14 +522,14 @@
 
   /* ---------- 샘플 ---------- */
   const SAMPLE_NOTICES = [
-    { name: '광주 서구 상무지구 보행환경 개선공사', no: 'SAMPLE-26-001', category: '철근·콘크리트공사업', agency: '광주광역시 서구청', region: '광주광역시', price: 1285000000, aValue: 0, deadline: '2026-12-19 14:00', openDate: '2026-12-19 15:00', method: '제한경쟁 · 복수예가' },
-    { name: '장성군 삼계면 농로 정비공사', no: 'SAMPLE-26-002', category: '철근·콘크리트공사업', agency: '전남광주통합특별시 장성군', region: '전라남도 장성군', price: 385000000, aValue: 0, deadline: '2026-12-18 10:00', openDate: '2026-12-18 11:00', method: '제한경쟁 · 복수예가' },
-    { name: '나주시 배수지 증설공사(토목·건축)', no: 'SAMPLE-26-003', category: '철근·콘크리트공사업, 토목공사업', agency: '전남광주통합특별시 나주시', region: '전라남도 나주시', price: 4820000000, aValue: 128400000, deadline: '2026-12-22 14:00', openDate: '2026-12-23 10:00', method: '제한경쟁 · 복수예가' },
-    { name: '광주 운암동 복합문화시설 건립공사 철근콘크리트공사', no: 'SAMPLE-26-004', category: '철근·콘크리트공사업', agency: '광주도시공사', region: '광주광역시 북구', price: 8900000000, aValue: 241000000, deadline: '2026-12-24 14:00', openDate: '2026-12-24 15:00', method: '제한경쟁 · 복수예가' },
-    { name: '장성군 황룡면 하천 호안 보수공사', no: 'SAMPLE-26-005', category: '철근·콘크리트공사업', agency: '전남광주통합특별시 장성군', region: '전라남도 장성군', price: 248000000, aValue: 0, deadline: '2026-12-17 18:00', openDate: '2026-12-18 10:00', method: '소액수의' },
-    { name: '화순군 체육공원 조성공사', no: 'SAMPLE-26-006', category: '조경공사업, 철근·콘크리트공사업', agency: '전남광주통합특별시 화순군', region: '전라남도 화순군', price: 6350000000, aValue: 168000000, deadline: '2026-12-26 14:00', openDate: '2026-12-29 10:00', method: '제한경쟁 · 복수예가' },
-    { name: '광주 동구 어린이공원 리모델링사업', no: 'SAMPLE-26-007', category: '조경공사업', agency: '광주광역시 동구청', region: '광주광역시 동구', price: 172000000, aValue: 0, deadline: '2026-12-20 14:00', openDate: '2026-12-20 15:00', method: '소액수의' },
-    { name: '전남 곡성군 농산물 집하장 신축공사', no: 'SAMPLE-26-008', category: '건축공사업, 철근·콘크리트공사업', agency: '전남광주통합특별시 곡성군', region: '전라남도 곡성군', price: 2150000000, aValue: 0, deadline: '2026-12-23 14:00', openDate: '2026-12-24 10:00', method: '제한경쟁 · 복수예가' }
+    { name: '광주 서구 상무지구 보행환경 개선공사', no: 'SAMPLE-26-001', category: '철근·콘크리트공사업', agency: '광주광역시 서구청', region: '광주광역시', price: 1285000000, aValue: 0, deadline: '2026-12-19 14:00', openDate: '2026-12-19 15:00', method: '제한경쟁 · 복수예가', soloEligible: true, soloStatus: 'eligible', licenseSummary: '철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '광주광역시' },
+    { name: '장성군 삼계면 농로 정비공사', no: 'SAMPLE-26-002', category: '철근·콘크리트공사업', agency: '전남광주통합특별시 장성군', region: '전라남도 장성군', price: 385000000, aValue: 0, deadline: '2026-12-18 10:00', openDate: '2026-12-18 11:00', method: '제한경쟁 · 복수예가', soloEligible: true, soloStatus: 'eligible', licenseSummary: '철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '전라남도 장성군' },
+    { name: '나주시 배수지 증설공사(토목·건축)', no: 'SAMPLE-26-003', category: '철근·콘크리트공사업, 토목공사업', agency: '전남광주통합특별시 나주시', region: '전라남도 나주시', price: 4820000000, aValue: 128400000, deadline: '2026-12-22 14:00', openDate: '2026-12-23 10:00', method: '제한경쟁 · 복수예가', soloEligible: false, soloStatus: 'complex', licenseSummary: '토목공사업 + 철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '전라남도' },
+    { name: '광주 운암동 복합문화시설 건립공사 철근콘크리트공사', no: 'SAMPLE-26-004', category: '철근·콘크리트공사업', agency: '광주도시공사', region: '광주광역시 북구', price: 8900000000, aValue: 241000000, deadline: '2026-12-24 14:00', openDate: '2026-12-24 15:00', method: '제한경쟁 · 복수예가', soloEligible: true, soloStatus: 'eligible', licenseSummary: '철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '광주광역시' },
+    { name: '장성군 황룡면 하천 호안 보수공사', no: 'SAMPLE-26-005', category: '철근·콘크리트공사업', agency: '전남광주통합특별시 장성군', region: '전라남도 장성군', price: 248000000, aValue: 0, deadline: '2026-12-17 18:00', openDate: '2026-12-18 10:00', method: '소액수의', soloEligible: true, soloStatus: 'eligible', licenseSummary: '철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '전라남도 장성군' },
+    { name: '화순군 체육공원 조성공사', no: 'SAMPLE-26-006', category: '조경공사업, 철근·콘크리트공사업', agency: '전남광주통합특별시 화순군', region: '전라남도 화순군', price: 6350000000, aValue: 168000000, deadline: '2026-12-26 14:00', openDate: '2026-12-29 10:00', method: '제한경쟁 · 복수예가', soloEligible: false, soloStatus: 'complex', licenseSummary: '조경공사업 + 철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '전라남도' },
+    { name: '광주 동구 어린이공원 리모델링사업', no: 'SAMPLE-26-007', category: '조경공사업', agency: '광주광역시 동구청', region: '광주광역시 동구', price: 172000000, aValue: 0, deadline: '2026-12-20 14:00', openDate: '2026-12-20 15:00', method: '소액수의', soloEligible: false, soloStatus: 'other', licenseSummary: '조경공사업', regionOk: true, regionSummary: '광주광역시' },
+    { name: '전남 곡성군 농산물 집하장 신축공사', no: 'SAMPLE-26-008', category: '건축공사업, 철근·콘크리트공사업', agency: '전남광주통합특별시 곡성군', region: '전라남도 곡성군', price: 2150000000, aValue: 0, deadline: '2026-12-23 14:00', openDate: '2026-12-24 10:00', method: '제한경쟁 · 복수예가', soloEligible: false, soloStatus: 'complex', licenseSummary: '건축공사업 + 철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '전라남도' }
   ];
 
   function loadSample() {
@@ -815,6 +867,8 @@
     const el = $('#apiStatus');
     el.textContent = message;
     el.className = 'hint' + (cls ? ' ' + cls : '');
+    // 사용자에게 보여 준 상태 문구가 apiReady() 의 기본 안내로 덮이지 않게 표시해 둔다
+    if (el) el.dataset.filled = '1';
   }
 
   function setApiKey(key) {
@@ -842,36 +896,56 @@
     setBusy(btn, true, '불러오는 중…');
     apiStatus('나라장터에서 공사 공고를 불러오는 중입니다…');
     try {
-      const wantRc = $('#apiFilterRc').checked;
+      const wantSolo = $('#apiFilterSolo').checked;
       const wantRgn = $('#apiFilterRgn').checked;
       const res = await API.fetchNotices({
         key: key,
         proxy: getProxy(),
         days: apiDays,
-        wantIndustry: wantRc,
-        onProgress: (p) => apiStatus('불러오는 중… ' + p.loaded + (p.totalCount ? ' / ' + p.totalCount : '') + '건')
+        wantIndustry: wantSolo,
+        verifyEligibility: wantSolo,
+        wantRegion: wantRgn,
+        maxVerify: 60,
+        concurrency: 4,
+        onProgress: (p) => {
+          if (p && p.phase === 'verify') {
+            apiStatus('면허·지역 확인 중… ' + p.done + ' / ' + p.total + '건');
+          } else if (p) {
+            apiStatus('불러오는 중… ' + p.loaded + (p.totalCount ? ' / ' + p.totalCount : '') + '건');
+          }
+        }
       });
       const mapped = res.items.map(CORE.mapApiNotice).filter((n) => n.name && n.name !== '(공고명 없음)');
       const industryApplied = !!res.industryApplied;
-      // 업종: indstrytyNm 으로 서버에서 걸러 온 경우에는 다시 거르지 않는다.
-      //       (목록 응답에는 참가가능 면허가 없어서, 다시 걸면 철콘 공고가 통째로 사라진다)
+      // '철콘 단독 투찰만'(기본 ON): 면허제한정보·참가가능지역정보로 확인한 soloEligible === true 만 남긴다.
+      // 끄면 예전처럼 업종 조건 없이 전체를 보여 준다.
       const filtered = mapped.filter((n) => {
-        const text = [n.region, n.agency, n.name, n.category].join(' ');
-        if (wantRc && !industryApplied && !CORE.isReinforcedConcrete(text)) return false;
-        if (wantRgn && !CORE.regionFlags(text).gjjn) return false;
+        if (wantSolo && n.soloEligible !== true) return false;
+        if (wantRgn && !CORE.noticeRegionMatch(n, 'gjjn')) return false;
         return true;
       });
       const notes = [];
-      if (wantRc) notes.push(industryApplied ? '철콘 업종검색 적용' : '업종검색 안 됨 — 철콘 조건은 풀었습니다');
+      if (wantSolo) {
+        notes.push('철콘 단독 가능 ' + (res.verifyEligible || 0) + '건');
+        if (res.verifyComplex) notes.push('복합면허 ' + res.verifyComplex + '건');
+        if (res.verifyUnknown) notes.push('미확인 ' + res.verifyUnknown + '건');
+        if (res.verifySkipped) notes.push('확인 대상 초과 ' + res.verifySkipped + '건');
+        if (res.verifyAborted) notes.push('호출 한도로 일부 중단');
+        if (!industryApplied) notes.push('업종검색 안 됨 — 받은 공고 전체를 확인');
+      }
       if (!res.closeExcluded) notes.push('마감 공고 포함');
       if (res.jangseongAdded > 0) notes.push('장성군 보완 ' + res.jangseongAdded + '건 추가');
       if (res.jangseongError) notes.push('장성군 보완 조회 실패');
-      apiStatus('불러왔습니다 · 전체 ' + mapped.length + '건 / 조건 일치 ' + filtered.length + '건' +
+      apiStatus('불러왔습니다 · 전체 ' + mapped.length + '건 / ' + (wantSolo ? '철콘 단독 일치 ' : '조건 일치 ') + filtered.length + '건' +
         (notes.length ? ' · ' + notes.join(' · ') : ''), 'ok');
       apiReady();
       showApiPreview(mapped, filtered, res.totalCount || mapped.length, {
-        wantRc: wantRc, wantRgn: wantRgn, industryApplied: industryApplied, closeExcluded: !!res.closeExcluded,
-        jangseongAdded: res.jangseongAdded || 0, jangseongError: res.jangseongError || ''
+        wantSolo: wantSolo, wantRgn: wantRgn, industryApplied: industryApplied, closeExcluded: !!res.closeExcluded,
+        jangseongAdded: res.jangseongAdded || 0, jangseongError: res.jangseongError || '',
+        verifyEligible: res.verifyEligible || 0, verifyComplex: res.verifyComplex || 0,
+        verifyOther: res.verifyOther || 0, verifyUnknown: res.verifyUnknown || 0,
+        verifySkipped: res.verifySkipped || 0, verifyAborted: !!res.verifyAborted,
+        verifyTotal: res.verifyTotal || 0
       });
     } catch (e) {
       console.error(e);
@@ -886,19 +960,33 @@
   function showApiPreview(all, filtered, totalCount, meta) {
     const m = meta || {};
     const cond = [];
-    if (m.wantRc) cond.push(m.industryApplied ? '철콘(업종검색)' : '철콘(목록에서 확인)');
+    if (m.wantSolo) cond.push('철콘 단독 투찰');
     if (m.wantRgn) cond.push('광주·전남');
     const sample = CORE.sortNoticesJangseongFirst(filtered.length ? filtered : all).slice(0, 6);
-    const listHtml = sample.map((n) =>
-      '<li><span class="k">' + (CORE.isJangseongNotice(n) ? '📍 ' : '') + esc(n.name) + '</span><span class="v">' + esc(moneyText(n.price)) + '</span></li>').join('');
+    const listHtml = sample.map((n) => {
+      const elig = eligibilityLine(n);
+      return '<li><span class="k">' + (CORE.isJangseongNotice(n) ? '📍 ' : '') + esc(n.name) +
+        (elig ? '<br><small class="pv-elig ' + elig.cls + '">' + esc(elig.text) + '</small>' : '') +
+        '</span><span class="v">' + esc(moneyText(n.price)) + '</span></li>';
+    }).join('');
     const jangCount = filtered.filter((n) => CORE.isJangseongNotice(n)).length;
     const hint = [];
     if (!all.length) hint.push('조회된 공고가 없습니다. 기간을 늘리거나 마감 포함 여부를 확인해 보세요.');
+    if (m.wantSolo) {
+      const parts = [];
+      if (m.verifyEligible) parts.push('✅ 철콘 단독 ' + m.verifyEligible + '건');
+      if (m.verifyComplex) parts.push('⚠️ 복합면허·타업종 ' + m.verifyComplex + '건');
+      if (m.verifyOther) parts.push('⛔ 철콘 아님 ' + m.verifyOther + '건');
+      if (m.verifyUnknown) parts.push('❔ 미확인 ' + m.verifyUnknown + '건');
+      if (parts.length) hint.push('공고별 면허제한·참가가능지역 확인 결과 — ' + parts.join(' · ') + '.');
+      if (m.verifySkipped) hint.push('확인 대상(60건)을 넘은 ' + m.verifySkipped + '건은 미확인으로 남겼습니다.');
+      if (m.verifyAborted) hint.push('호출 한도·인증 오류로 일부 공고는 확인을 중단했습니다.');
+      hint.push('복합면허·미확인 공고는 목록의 ‘복합면허·미확인 포함’ 토글을 켜면 볼 수 있습니다.');
+    }
     if (jangCount) hint.push('장성군 공고 ' + jangCount + '건은 목록 맨 위에 고정됩니다.');
     if (m.jangseongAdded) hint.push('업종·지역 조건에서 빠질 수 있는 장성군 공고 ' + m.jangseongAdded + '건을 수요기관으로 한 번 더 찾아 더했습니다.');
     if (m.jangseongError) hint.push('장성군 보완 조회는 실패했지만 위 결과는 정상입니다.');
-    if (m.wantRc && !m.industryApplied) hint.push('나라장터 업종검색이 되지 않아 철콘 조건 없이 받았습니다. 목록에서 업종을 확인해 주세요.');
-    if (m.wantRc && m.industryApplied) hint.push('목록에 면허 정보가 없는 공고는 ‘철근콘크리트만’을 해제하면 함께 보입니다.');
+    if (m.wantSolo && !m.industryApplied) hint.push('나라장터 업종검색이 되지 않아 철콘 조건 없이 받은 공고 전체를 면허확인했습니다.');
     openModal({
       title: '실시간 공고 불러오기',
       body:
@@ -912,7 +1000,7 @@
       actions:
         '<button class="btn" type="button" data-close>취소</button>' +
         '<button class="btn" type="button" id="pvAll"' + (all.length ? '' : ' disabled') + '>전체 ' + all.length + '건 추가</button>' +
-        '<button class="btn btn-primary" type="button" id="pvFiltered"' + (filtered.length ? '' : ' disabled') + '>조건 일치 ' + filtered.length + '건 추가</button>'
+        '<button class="btn btn-primary" type="button" id="pvFiltered"' + (filtered.length ? '' : ' disabled') + '>' + (m.wantSolo ? '철콘 단독 ' : '조건 일치 ') + filtered.length + '건 추가</button>'
     });
     const add = (list, label) => {
       const res = upsertNotices(list);
@@ -1037,7 +1125,7 @@
      --------------------------------------------------------- */
   function renderSettings() {
     const s = db.settings;
-    $('#setIndustry').value = s.industry || 'all';
+    $('#setIndustry').value = s.industry || 'solo';
     $('#setRegion').value = s.region || 'all';
     $('#setFloor').value = Number(s.floorRate || 87.745).toFixed(3);
     $('#setRate').value = Number(s.rate || 100).toFixed(3);
@@ -1236,9 +1324,15 @@
       $('#filterRegion').value = filters.region;
       rerender();
     });
+    $('#chipIncludeComplex').addEventListener('click', () => {
+      // '철콘 단독 투찰만'(solo) ↔ '복합면허·미확인 포함'(rc) 전환
+      filters.industry = filters.industry === 'rc' ? 'solo' : 'rc';
+      $('#filterIndustry').value = filters.industry;
+      rerender();
+    });
     $('#sortSelect').addEventListener('change', (e) => { sortMode = e.target.value; renderNotices(); });
     $('#btnResetFilter').addEventListener('click', () => {
-      filters = { industry: db.settings.industry || 'all', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
+      filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
       $('#searchInput').value = '';
       $('#filterIndustry').value = filters.industry;
       $('#filterRegion').value = filters.region;
@@ -1483,7 +1577,7 @@
 
   function init() {
     db = loadDb();
-    filters = { industry: db.settings.industry || 'all', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
+    filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
     ensureCalc();
     bindEvents();
     renderAll();

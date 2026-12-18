@@ -256,5 +256,147 @@ check('보완 페이지네이션 호출 2회', len(jang_calls9) == 2, len(jang_c
 check('보완 페이지도 같은 조건 유지', all('dminsttNm=장성군' in c and 'bidClseExcpYn=Y' in c for c in jang_calls9), [c[:200] for c in jang_calls9])
 
 print()
+
+# ============================================================================
+# v1.0.7 — 2단계 면허제한(LicenseLimit02)·참가가능지역(PrtcptPsblRgn02) 확인
+# ============================================================================
+
+EMPTY_BODY_JSON = '{"response":{"header":{"resultCode":"00"},"body":{"items":"","totalCount":0}}}'
+
+# 10) verifyEligibility:true — 지역 통과 후보만 LicenseLimit02/PrtcptPsblRgn02 호출, 결과를 붙임
+V_ITEM_A = {'bidNtceNo': 'R26BK09000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 농로 정비공사',
+            'mainCnsttyNm': '철근ㆍ콘크리트공사업', 'cnstrtsiteRgnNm': '전남광주', 'presmptPrce': '180000000',
+            'bidClseDt': '2026-12-30 10:00:00'}
+V_ITEM_B = {'bidNtceNo': 'R26BK09000002', 'bidNtceOrd': '000', 'bidNtceNm': '국도19호선 개선공사',
+            'mainCnsttyNm': '토목공사업', 'cnstrtsiteRgnNm': '전남광주', 'presmptPrce': '224857000',
+            'bidClseDt': '2026-12-30 10:00:00'}
+V_ITEM_C = {'bidNtceNo': 'R26BK09000003', 'bidNtceOrd': '000', 'bidNtceNm': '부산 항만 보수공사',
+            'mainCnsttyNm': '철근ㆍ콘크리트공사업', 'cnstrtsiteRgnNm': '부산광역시', 'presmptPrce': '95000000',
+            'bidClseDt': '2026-12-30 10:00:00'}
+
+V_LIC_A = [{'bidNtceNo': 'R26BK09000001', 'bidNtceOrd': '000', 'lmtGrpNo': '1', 'lmtSno': '1',
+            'lcnsLmtNm': '철근ㆍ콘크리트공사업/4994', 'permsnIndstrytyList': '', 'indstrytyMfrcFldList': ''}]
+V_LIC_B = [{'bidNtceNo': 'R26BK09000002', 'bidNtceOrd': '000', 'lmtGrpNo': '1', 'lmtSno': '1',
+            'lcnsLmtNm': '토목공사업/0001', 'permsnIndstrytyList': '', 'indstrytyMfrcFldList': ''},
+           {'bidNtceNo': 'R26BK09000002', 'bidNtceOrd': '000', 'lmtGrpNo': '1', 'lmtSno': '2',
+            'lcnsLmtNm': '철근ㆍ콘크리트공사업/4994', 'permsnIndstrytyList': '', 'indstrytyMfrcFldList': ''}]
+V_RGN_A = [{'lmtSno': '1', 'prtcptPsblRgnNm': '전라남도'}]
+V_RGN_B = [{'lmtSno': '1', 'prtcptPsblRgnNm': '부산광역시'}]
+
+route_verify = r"""
+function (url) {
+  if (url.indexOf('getBidPblancListInfoLicenseLimit02') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK09000001') >= 0) return { body: %s };
+    if (url.indexOf('bidNtceNo=R26BK09000002') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getBidPblancListInfoPrtcptPsblRgn02') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK09000001') >= 0) return { body: %s };
+    if (url.indexOf('bidNtceNo=R26BK09000002') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('dminsttNm=') >= 0) return { body: '%s' };
+  return { body: %s };
+}
+""" % (json.dumps(body(V_LIC_A, 1), ensure_ascii=False), json.dumps(body(V_LIC_B, 2), ensure_ascii=False),
+        EMPTY_BODY_JSON, json.dumps(body(V_RGN_A, 1), ensure_ascii=False), json.dumps(body(V_RGN_B, 1), ensure_ascii=False),
+        EMPTY_BODY_JSON, EMPTY_BODY_JSON, json.dumps(body([V_ITEM_A, V_ITEM_B, V_ITEM_C], 3), ensure_ascii=False))
+
+res10, err10, calls10 = run(route_verify, "{key:'KEY', days:3, wantIndustry:true, verifyEligibility:true, wantRegion:true, numOfRows:500, concurrency:2}")
+lic_calls10 = [c for c in calls10 if 'getBidPblancListInfoLicenseLimit02' in c]
+rgn_calls10 = [c for c in calls10 if 'getBidPblancListInfoPrtcptPsblRgn02' in c]
+check('2단계: 후보 공고마다 LicenseLimit02 호출', err10 is None and len(lic_calls10) == 2, (err10, len(lic_calls10)))
+check('2단계: LicenseLimit02 는 inqryDiv=2 + bidNtceNo + bidNtceOrd', bool(lic_calls10) and all('inqryDiv=2' in c and 'bidNtceNo=' in c and 'bidNtceOrd=000' in c for c in lic_calls10), lic_calls10[:1])
+check('2단계: PrtcptPsblRgn02 도 같은 형식으로 호출', bool(rgn_calls10) and len(rgn_calls10) == 2 and all('inqryDiv=2' in c and 'bidNtceOrd=000' in c for c in rgn_calls10), rgn_calls10[:1])
+check('2단계: 지역(광주·전남) 아닌 후보는 호출하지 않음', not any('R26BK09000003' in c for c in lic_calls10 + rgn_calls10), [c[:160] for c in lic_calls10])
+items10 = {i['bidNtceNo']: i for i in res10['items']} if res10 else {}
+check('2단계: 철콘 단독 공고 → soloEligible true / eligible', bool(items10) and items10['R26BK09000001'].get('soloEligible') is True and items10['R26BK09000001'].get('soloStatus') == 'eligible', items10.get('R26BK09000001'))
+check('2단계: 면허 요약·지역 정보를 붙임', bool(items10) and '철근ㆍ콘크리트공사업' in (items10['R26BK09000001'].get('licenseSummary') or '') and items10['R26BK09000001'].get('regionOk') is True and items10['R26BK09000001'].get('regionSummary') == '전라남도', items10.get('R26BK09000001'))
+check('2단계: 같은 그룹 복합면허 공고 → soloEligible false / complex', bool(items10) and items10['R26BK09000002'].get('soloEligible') is False and items10['R26BK09000002'].get('soloStatus') == 'complex', items10.get('R26BK09000002'))
+check('2단계: 참가가능지역 불일치 → regionOk false', bool(items10) and items10['R26BK09000002'].get('regionOk') is False and items10['R26BK09000002'].get('regionSummary') == '부산광역시', items10.get('R26BK09000002'))
+check('2단계: 확인하지 않은 공고는 unknown', bool(items10) and items10['R26BK09000003'].get('soloStatus') == 'unknown' and items10['R26BK09000003'].get('soloEligible') is None, items10.get('R26BK09000003'))
+check('2단계: 결과 요약(eligible/complex) 반환', res10 and res10.get('verifyApplied') is True and res10.get('verifyTotal') == 2 and res10.get('verifyEligible') == 1 and res10.get('verifyComplex') == 1 and res10.get('verifyAborted') is False, res10 and (res10.get('verifyTotal'), res10.get('verifyEligible'), res10.get('verifyComplex')))
+
+# 11) 캐시: 같은 공고를 다시 불러오면 LicenseLimit02/PrtcptPsblRgn02 를 재호출하지 않는다
+res11, err11, calls11 = run(route_verify, "{key:'KEY', days:3, wantIndustry:true, verifyEligibility:true, wantRegion:true, numOfRows:500, concurrency:2}")
+lic_calls11 = [c for c in calls11 if 'getBidPblancListInfoLicenseLimit02' in c or 'getBidPblancListInfoPrtcptPsblRgn02' in c]
+items11 = {i['bidNtceNo']: i for i in res11['items']} if res11 else {}
+check('캐시: 재조회 때 면허·지역 API 를 다시 부르지 않음', err11 is None and len(lic_calls11) == 0, (err11, len(lic_calls11)))
+check('캐시: 저장된 결과로 판별을 복원', bool(items11) and items11['R26BK09000001'].get('soloEligible') is True and items11['R26BK09000002'].get('soloStatus') == 'complex' and res11.get('verifyCached') == 2, items11.get('R26BK09000001'))
+
+# 12) 확인 대상 상한(maxVerify) + 우선순위(장성군 → 철콘 → 마감임박)
+M_ITEMS = [
+    {'bidNtceNo': 'R26BK09000011', 'bidNtceOrd': '000', 'bidNtceNm': '전남 비철콘 공고', 'mainCnsttyNm': '토목공사업', 'cnstrtsiteRgnNm': '전라남도', 'bidClseDt': '2026-12-29 10:00:00'},
+    {'bidNtceNo': 'R26BK09000012', 'bidNtceOrd': '000', 'bidNtceNm': '광주 철콘 공고', 'mainCnsttyNm': '철근ㆍ콘크리트공사업', 'cnstrtsiteRgnNm': '광주광역시', 'bidClseDt': '2026-12-29 10:00:00'},
+    {'bidNtceNo': 'R26BK09000013', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 소규모 공사', 'dminsttNm': '장성군', 'mainCnsttyNm': '건축공사업', 'cnstrtsiteRgnNm': '전라남도 장성군', 'bidClseDt': '2026-12-29 10:00:00'}
+]
+M_LIC = [{'lmtGrpNo': '1', 'lmtSno': '1', 'lcnsLmtNm': '철근ㆍ콘크리트공사업/4994', 'permsnIndstrytyList': '', 'indstrytyMfrcFldList': ''}]
+M_RGN = [{'lmtSno': '1', 'prtcptPsblRgnNm': '전국'}]
+route_max = r"""
+function (url) {
+  if (url.indexOf('getBidPblancListInfoLicenseLimit02') >= 0) return { body: %s };
+  if (url.indexOf('getBidPblancListInfoPrtcptPsblRgn02') >= 0) return { body: %s };
+  if (url.indexOf('dminsttNm=') >= 0) return { body: '%s' };
+  return { body: %s };
+}
+""" % (json.dumps(body(M_LIC, 1), ensure_ascii=False), json.dumps(body(M_RGN, 1), ensure_ascii=False),
+        EMPTY_BODY_JSON, json.dumps(body(M_ITEMS, 3), ensure_ascii=False))
+res12, err12, calls12 = run(route_max, "{key:'KEY', days:3, wantIndustry:true, verifyEligibility:true, wantRegion:true, maxVerify:1, concurrency:2, numOfRows:500}")
+lic_calls12 = [c for c in calls12 if 'getBidPblancListInfoLicenseLimit02' in c]
+check('상한: maxVerify 만큼만 확인(1건)', err12 is None and len(lic_calls12) == 1, (err12, len(lic_calls12)))
+check('상한: 장성군 공고를 우선 확인', len(lic_calls12) == 1 and 'R26BK09000013' in lic_calls12[0], lic_calls12[:1])
+check('상한: 남은 후보는 verifySkipped 로 보고', res12 and res12.get('verifyTotal') == 1 and res12.get('verifySkipped') == 2, res12 and (res12.get('verifyTotal'), res12.get('verifySkipped')))
+
+# 13) 호출 한도(코드 22) 오류 시 남은 확인을 중단하고 items 는 그대로 반환
+T_ITEMS = [
+    {'bidNtceNo': 'R26BK09000021', 'bidNtceOrd': '000', 'bidNtceNm': '전남 공고 1', 'mainCnsttyNm': '철근ㆍ콘크리트공사업', 'cnstrtsiteRgnNm': '전라남도', 'bidClseDt': '2026-12-29 10:00:00'},
+    {'bidNtceNo': 'R26BK09000022', 'bidNtceOrd': '000', 'bidNtceNm': '전남 공고 2', 'mainCnsttyNm': '철근ㆍ콘크리트공사업', 'cnstrtsiteRgnNm': '전라남도', 'bidClseDt': '2026-12-30 10:00:00'}
+]
+json_limit = json.dumps({'response': {'header': {'resultCode': '22', 'resultMsg': '요청 제한을 초과했습니다.'}, 'body': {'items': '', 'totalCount': 0}}}, ensure_ascii=False)
+route_limit = r"""
+function (url) {
+  if (url.indexOf('getBidPblancListInfoLicenseLimit02') >= 0) return { body: %s };
+  if (url.indexOf('getBidPblancListInfoPrtcptPsblRgn02') >= 0) return { body: '%s' };
+  if (url.indexOf('dminsttNm=') >= 0) return { body: '%s' };
+  return { body: %s };
+}
+""" % (json.dumps(json_limit, ensure_ascii=False), EMPTY_BODY_JSON, EMPTY_BODY_JSON, json.dumps(body(T_ITEMS, 2), ensure_ascii=False))
+res13, err13, calls13 = run(route_limit, "{key:'KEY', days:3, wantIndustry:true, verifyEligibility:true, wantRegion:true, maxVerify:5, concurrency:1, numOfRows:500}")
+lic_calls13 = [c for c in calls13 if 'getBidPblancListInfoLicenseLimit02' in c]
+rgn_calls13 = [c for c in calls13 if 'getBidPblancListInfoPrtcptPsblRgn02' in c]
+check('한도: 코드22 를 만나면 예외 없이 items 반환', err13 is None and res13 and len(res13['items']) == 2, (err13, res13 and len(res13['items'])))
+check('한도: 남은 공고 확인을 중단(호출 1회)', len(lic_calls13) == 1 and len(rgn_calls13) == 0, (len(lic_calls13), len(rgn_calls13)))
+check('한도: verifyAborted true · 공고는 unknown', res13 and res13.get('verifyAborted') is True and all(i.get('soloStatus') == 'unknown' and i.get('soloEligible') is None for i in res13['items']), res13 and [i.get('soloStatus') for i in res13['items']])
+
+# 14) HTTP 429 도 호출 한도 오류로 중단
+H_ITEM = {'bidNtceNo': 'R26BK09000031', 'bidNtceOrd': '000', 'bidNtceNm': '전남 공고 429', 'mainCnsttyNm': '철근ㆍ콘크리트공사업', 'cnstrtsiteRgnNm': '전라남도', 'bidClseDt': '2026-12-29 10:00:00'}
+route_429 = r"""
+function (url) {
+  if (url.indexOf('getBidPblancListInfoLicenseLimit02') >= 0) return { status: 429, body: '' };
+  if (url.indexOf('getBidPblancListInfoPrtcptPsblRgn02') >= 0) return { body: '%s' };
+  if (url.indexOf('dminsttNm=') >= 0) return { body: '%s' };
+  return { body: %s };
+}
+""" % (EMPTY_BODY_JSON, EMPTY_BODY_JSON, json.dumps(body([H_ITEM], 1), ensure_ascii=False))
+res14, err14, calls14 = run(route_429, "{key:'KEY', days:3, wantIndustry:true, verifyEligibility:true, wantRegion:true, maxVerify:5, concurrency:1, numOfRows:500}")
+check('429: HTTP 429 를 만나면 예외 없이 중단', err14 is None and res14 and res14.get('verifyAborted') is True and res14['items'][0].get('soloStatus') == 'unknown', (err14, res14 and res14.get('verifyAborted')))
+
+# 15) LicenseLimit02 응답이 비면(면허 정보 없음) soloStatus unknown, 참가가능지역은 반영
+U_ITEM = {'bidNtceNo': 'R26BK09000041', 'bidNtceOrd': '000', 'bidNtceNm': '전남 공고 미확인', 'mainCnsttyNm': '토목공사업', 'cnstrtsiteRgnNm': '전라남도', 'bidClseDt': '2026-12-29 10:00:00'}
+U_RGN = [{'lmtSno': '1', 'prtcptPsblRgnNm': '전국'}]
+route_unknown = r"""
+function (url) {
+  if (url.indexOf('getBidPblancListInfoLicenseLimit02') >= 0) return { body: '%s' };
+  if (url.indexOf('getBidPblancListInfoPrtcptPsblRgn02') >= 0) return { body: %s };
+  if (url.indexOf('dminsttNm=') >= 0) return { body: '%s' };
+  return { body: %s };
+}
+""" % (EMPTY_BODY_JSON, json.dumps(body(U_RGN, 1), ensure_ascii=False), EMPTY_BODY_JSON, json.dumps(body([U_ITEM], 1), ensure_ascii=False))
+res15, err15, calls15 = run(route_unknown, "{key:'KEY', days:3, wantIndustry:true, verifyEligibility:true, wantRegion:true, maxVerify:5, concurrency:1, numOfRows:500}")
+check('미확인: 면허 정보가 없으면 soloStatus unknown', err15 is None and res15 and res15['items'][0].get('soloStatus') == 'unknown' and res15['items'][0].get('soloEligible') is None, (err15, res15 and res15['items'][0].get('soloStatus')))
+check('미확인: 참가가능지역(전국)은 반영', bool(res15) and res15['items'][0].get('regionOk') is True and res15['items'][0].get('regionSummary') == '전국', res15 and res15['items'][0].get('regionSummary'))
+check('미확인: verifyUnknown 1건으로 보고', bool(res15) and res15.get('verifyUnknown') == 1 and res15.get('verifyEligible') == 0, res15 and res15.get('verifyUnknown'))
+
+print()
 print('FAILED:', FAIL if FAIL else 'none')
 sys.exit(1 if FAIL else 0)

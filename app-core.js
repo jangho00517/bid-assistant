@@ -301,6 +301,244 @@
   }
 
   /* ---------------------------------------------------------
+     3-1. 철콘 단독 투찰 가능 판별 (v1.0.7)
+     나라장터 면허제한정보(getBidPblancListInfoLicenseLimit02)와
+     참가가능지역정보(getBidPblancListInfoPrtcptPsblRgn02) 응답을 받아
+     "철콘 면허 하나만으로 투찰할 수 있는 공고인지" 판단한다.
+     --------------------------------------------------------- */
+
+  /** 업종명이 철근·콘크리트(철콘) 면허인지 */
+  function isRcLicenseName(name) {
+    const s = String(name || '').trim();
+    if (!s) return false;
+    if (/철콘/.test(s)) return true;
+    return /철근/.test(s) && /콘크리트/.test(s);
+  }
+
+  /** 주력분야 목록에서 '전문건설공사' 같은 분류 표기는 특정 주력분야 요구로 보지 않는다 */
+  function isGenericFieldName(name) {
+    const s = String(name || '').replace(/\s+/g, '');
+    if (!s) return true;
+    return /^(전문건설공사|종합건설공사|전문건설업|종합건설업|전문공사|종합공사|건설공사)$/.test(s);
+  }
+
+  /**
+   * 면허·업종 문자열에서 업종명만 뽑는다.
+   *  - "조경식재ㆍ시설물공사업/4993" → ["조경식재ㆍ시설물공사업"]
+   *  - "[전문소방시설관리업/2841],[전문소방시설관리업/2841]" → ["전문소방시설관리업"]
+   *  - "[1^조경식재공사][2^전문건설공사]" → ["조경식재공사", "전문건설공사"]
+   *  - "토목공사업/0001, 철근ㆍ콘크리트공사업/4994" → ["토목공사업", "철근ㆍ콘크리트공사업"]
+   */
+  function parseIndustryNames(raw) {
+    if (raw === null || raw === undefined) return [];
+    const s = String(raw).trim();
+    if (!s) return [];
+    const out = [];
+    const push = (tok) => {
+      let t = String(tok === null || tok === undefined ? '' : tok).trim();
+      if (!t) return;
+      t = t.replace(/^\[+|\]+$/g, '').trim();
+      if (t.indexOf('^') >= 0) t = t.split('^').pop().trim();
+      if (t.indexOf('/') >= 0) t = t.split('/')[0].trim();
+      if (!t) return;
+      if (out.indexOf(t) < 0) out.push(t);
+    };
+    if (s.indexOf('[') >= 0) {
+      const re = /\[([^\]]*)\]/g;
+      let m;
+      while ((m = re.exec(s)) !== null) push(m[1]);
+      const rest = s.replace(/\[[^\]]*\]/g, ' ').trim();
+      if (rest) rest.split(/[,;、\n]+/).forEach(push);
+    } else {
+      s.split(/[,;、\n]+/).forEach(push);
+    }
+    return out;
+  }
+
+  /** 참가가능지역 문자열 → 지역명 배열 */
+  function parseRegionNames(raw) {
+    if (raw === null || raw === undefined) return [];
+    const out = [];
+    String(raw).split(/[,;、\n]+/).forEach((part) => {
+      const t = part.replace(/^\[+|\]+$/g, '').trim();
+      if (t && out.indexOf(t) < 0) out.push(t);
+    });
+    return out;
+  }
+
+  /** 면허제한 row 한 개 → { group, seq, required, allowed, fields } */
+  function normalizeLicenseRow(row) {
+    const o = row || {};
+    return {
+      group: String(pick(o, ['lmtGrpNo', '제한그룹번호']) || '').trim() || '1',
+      seq: String(pick(o, ['lmtSno', '제한순번']) || '').trim(),
+      required: parseIndustryNames(pick(o, ['lcnsLmtNm', '면허제한명'])),
+      allowed: parseIndustryNames(pick(o, ['permsnIndstrytyList', '허용업종목록'])),
+      fields: parseIndustryNames(pick(o, ['indstrytyMfrcFldList', '주력업종분야목록']))
+    };
+  }
+
+  /**
+   * 면허제한 row 하나를 철콘 면허만으로 충족할 수 있는지.
+   *  - lcnsLmtNm(면허제한명)이 철콘뿐이면 가능
+   *  - permsnIndstrytyList(허용업종목록)에 철콘이 있으면 가능(대체 허용)
+   *  - 대업종 제한 + indstrytyMfrcFldList(주력업종분야목록)가 철콘 주력분야뿐이면 가능
+   *  - 같은 row 에 철콘과 다른 업종이 함께 있으면 불가
+   */
+  function evaluateLicenseRow(row) {
+    const req = row.required;
+    const allowed = row.allowed;
+    const fields = row.fields;
+    const fieldRc = fields.filter(isRcLicenseName);
+    const fieldOther = fields.filter((f) => !isRcLicenseName(f) && !isGenericFieldName(f));
+    const reqRc = req.filter(isRcLicenseName);
+    const reqOther = req.filter((n) => !isRcLicenseName(n));
+    const allowedRc = allowed.filter(isRcLicenseName);
+
+    // 필수 면허가 비어 있고 주력분야만 있는 row (면허 제한 없음)
+    if (req.length === 0 && allowed.length === 0) {
+      if (fieldRc.length > 0 && fieldOther.length === 0) {
+        return { ok: true, via: 'field', reason: '주력분야가 철근·콘크리트' };
+      }
+      return { ok: true, via: 'none', reason: '면허 제한 없음' };
+    }
+    // 필수 면허에 철콘과 다른 업종이 함께 적힘 → 철콘 하나로는 불가
+    if (reqRc.length > 0 && reqOther.length > 0) {
+      return { ok: false, via: '', reason: '철콘과 다른 업종을 함께 요구' };
+    }
+    if (reqRc.length > 0) {
+      if (fields.length > 0 && fieldRc.length === 0) {
+        return { ok: false, via: '', reason: '주력분야가 철콘이 아님' };
+      }
+      if (fieldOther.length > 0) {
+        return { ok: false, via: '', reason: '다른 주력분야를 함께 요구' };
+      }
+      return { ok: true, via: 'license', reason: '면허제한이 철콘' };
+    }
+    // 필수 면허는 철콘이 아니지만 허용업종(대체)에 철콘이 있음
+    if (allowedRc.length > 0 && fieldOther.length === 0) {
+      return { ok: true, via: 'allowed', reason: '허용업종에 철콘 포함' };
+    }
+    // 대업종 제한 + 주력분야가 철콘뿐
+    if (fieldRc.length > 0 && fieldOther.length === 0) {
+      return { ok: true, via: 'field', reason: '주력분야가 철근·콘크리트' };
+    }
+    return { ok: false, via: '', reason: reqOther.length ? '철콘 외 업종 필수' : '' };
+  }
+
+  /** 참가가능지역 row들 → { regionOk, regionSummary } */
+  function evaluateRegionRows(regionRows) {
+    const rows = Array.isArray(regionRows) ? regionRows : [];
+    const names = [];
+    rows.forEach((r) => {
+      const o = r || {};
+      parseRegionNames(pick(o, ['prtcptPsblRgnNm', '참가가능지역명', 'region']))
+        .forEach((n) => { if (names.indexOf(n) < 0) names.push(n); });
+    });
+    if (!names.length) return { regionOk: null, regionSummary: '' };
+    if (names.some((n) => /전국|제한\s*없음/.test(n))) {
+      return { regionOk: true, regionSummary: '전국' };
+    }
+    const flags = regionFlags(names.join(' '));
+    const summary = names.length <= 3
+      ? names.join(', ')
+      : names.slice(0, 3).join(', ') + ' 외 ' + (names.length - 3) + '개 지역';
+    return { regionOk: flags.gjjn, regionSummary: summary };
+  }
+
+  /**
+   * 철콘 단독 투찰 가능 판별 (v1.0.7)
+   * @param notice 공고 객체 (mapApiNotice 결과; prtcptPsblRgnRows/regionRows 가 있으면 regionRows 인자 대신 사용)
+   * @param licenseRows getBidPblancListInfoLicenseLimit02 응답 item 배열
+   * @param regionRows  getBidPblancListInfoPrtcptPsblRgn02 응답 item 배열 (선택)
+   * @returns { soloEligible, soloStatus, reason, licenseSummary, regionOk, regionSummary }
+   *   soloStatus: 'eligible' | 'complex' | 'other' | 'unknown'
+   */
+  function evaluateRcSoloEligibility(notice, licenseRows, regionRows) {
+    const source = Array.isArray(licenseRows) ? licenseRows : [];
+    const rows = source.map(normalizeLicenseRow)
+      .filter((r) => r.required.length || r.allowed.length || r.fields.length);
+
+    let rRows = regionRows;
+    if (!Array.isArray(rRows) && notice && typeof notice === 'object') {
+      rRows = notice.prtcptPsblRgnRows || notice.regionRows || [];
+    }
+    const region = evaluateRegionRows(rRows);
+
+    if (!rows.length) {
+      return {
+        soloEligible: null,
+        soloStatus: 'unknown',
+        reason: '면허제한 정보가 내려오지 않았습니다.',
+        licenseSummary: '',
+        regionOk: region.regionOk,
+        regionSummary: region.regionSummary
+      };
+    }
+
+    // 같은 제한그룹번호(lmtGrpNo) 안의 제한들은 모두 갖춰야 하는 조건(AND)으로,
+    // 서로 다른 그룹은 그중 하나를 갖추면 되는 조건(OR)으로 본다.
+    const groups = [];
+    const byGroup = {};
+    rows.forEach((r) => {
+      if (!byGroup[r.group]) { byGroup[r.group] = { group: r.group, rows: [] }; groups.push(byGroup[r.group]); }
+      byGroup[r.group].rows.push(r);
+    });
+
+    let anyRc = false;
+    let soloGroup = null;
+    groups.forEach((g) => {
+      const evals = g.rows.map(evaluateLicenseRow);
+      const mentionsRc = g.rows.some((r) =>
+        r.required.some(isRcLicenseName) || r.allowed.some(isRcLicenseName) || r.fields.some(isRcLicenseName));
+      const rcSatisfiable = evals.length > 0 && evals.every((e) => e.ok) && mentionsRc;
+      g.rcSatisfiable = rcSatisfiable;
+      g.mentionsRc = mentionsRc;
+      if (mentionsRc || rcSatisfiable) anyRc = true;
+      if (rcSatisfiable && !soloGroup) soloGroup = g;
+    });
+
+    const groupTexts = groups.map((g) => {
+      const reqNames = [], allowedNames = [], fieldNames = [];
+      g.rows.forEach((r) => {
+        r.required.forEach((n) => { if (reqNames.indexOf(n) < 0) reqNames.push(n); });
+        r.allowed.forEach((n) => { if (allowedNames.indexOf(n) < 0) allowedNames.push(n); });
+        r.fields.forEach((n) => { if (fieldNames.indexOf(n) < 0) fieldNames.push(n); });
+      });
+      const parts = [];
+      if (reqNames.length) parts.push(reqNames.join(' + '));
+      if (allowedNames.length) parts.push('허용: ' + allowedNames.join(', '));
+      if (fieldNames.length) parts.push('주력분야: ' + fieldNames.join(', '));
+      return parts.join(' / ');
+    }).filter(Boolean);
+    const licenseSummary = groupTexts.join(' 또는 ');
+
+    let soloEligible, soloStatus, reason;
+    if (soloGroup) {
+      soloEligible = true;
+      soloStatus = 'eligible';
+      reason = '철콘 면허 하나로 투찰할 수 있는 면허제한입니다.';
+    } else if (anyRc) {
+      soloEligible = false;
+      soloStatus = 'complex';
+      reason = '철콘 외 다른 면허·업종을 함께 요구합니다.';
+    } else {
+      soloEligible = false;
+      soloStatus = 'other';
+      reason = '철콘이 아닌 다른 면허가 필수입니다.';
+    }
+
+    return {
+      soloEligible: soloEligible,
+      soloStatus: soloStatus,
+      reason: reason,
+      licenseSummary: licenseSummary,
+      regionOk: region.regionOk,
+      regionSummary: region.regionSummary
+    };
+  }
+
+  /* ---------------------------------------------------------
      4. 투찰가 계산
      --------------------------------------------------------- */
   function applyRounding(x, mode) {
@@ -687,6 +925,14 @@
       source: 'api',
       noticeNo: no,
       noticeOrd: ord,
+      // 면허·지역 확인 결과 (v1.0.7, app-api.js enrichEligibility 가 붙임)
+      soloEligible: it.soloEligible === true ? true : (it.soloEligible === false ? false : null),
+      soloStatus: String(it.soloStatus || ''),
+      soloReason: String(it.soloReason || ''),
+      licenseSummary: String(it.licenseSummary || ''),
+      regionOk: it.regionOk === true ? true : (it.regionOk === false ? false : null),
+      regionSummary: String(it.regionSummary || ''),
+      eligCheckedAt: Number(it.eligCheckedAt) || 0,
       createdAt: Date.now()
     };
   }
@@ -752,18 +998,39 @@
 
   function noticeRegionMatch(notice, region) {
     if (!region || region === 'all') return true;
-    const text = [notice.region, notice.agency, notice.name, notice.category].join(' ');
+    const n = notice || {};
+    // 참가가능지역정보(PrtcptPsblRgn02)로 확인한 결과 지역이 맞지 않으면 제외
+    if (n.regionOk === false) return false;
+    const text = [n.region, n.agency, n.name, n.category].join(' ');
     const flags = regionFlags(text);
-    if (region === 'gjjn') return flags.gjjn;
+    if (region === 'gjjn') return n.regionOk === true || flags.gjjn;
     if (region === 'jangseong') return flags.jangseong;
     return true;
+  }
+
+  /**
+   * 목록 업종 필터 (v1.0.7)
+   *  - 'solo': 철콘 단독 투찰만 — 면허·지역 확인 결과 soloEligible === true 만
+   *  - 'rc'  : 철콘 관련 전체 — 단독 가능 + 복합면허·타업종·미확인 포함 (완전 타업종은 제외)
+   *  - 'all' : 전체
+   * 면허 확인 정보가 없는 공고(엑셀·수동·구버전)는 업종·공고명의 철콘 표기로 판단한다.
+   */
+  function matchesIndustryFilter(n, mode) {
+    if (!mode || mode === 'all') return true;
+    const o = n || {};
+    if (o.soloStatus) {
+      if (mode === 'solo') return o.soloEligible === true;
+      if (mode === 'rc') return o.soloStatus !== 'other';
+      return true;
+    }
+    return isReinforcedConcrete([o.category, o.name].join(' '));
   }
 
   function filterNotices(list, f) {
     const filters = f || {};
     const q = String(filters.q || '').trim().toLowerCase();
     return (Array.isArray(list) ? list : []).filter((n) => {
-      if (filters.industry === 'rc' && !isReinforcedConcrete([n.category, n.name].join(' '))) return false;
+      if (!matchesIndustryFilter(n, filters.industry)) return false;
       if (!noticeRegionMatch(n, filters.region)) return false;
       if (!matchesAmount(n.price, filters.amount)) return false;
       if (filters.status && filters.status !== 'all' && n.status !== filters.status) return false;
@@ -910,6 +1177,13 @@
     ddayLabel,
     toApiDateTime,
     isReinforcedConcrete,
+    isRcLicenseName,
+    parseIndustryNames,
+    parseRegionNames,
+    normalizeLicenseRow,
+    evaluateRcSoloEligibility,
+    evaluateRegionRows,
+    matchesIndustryFilter,
     regionFlags,
     noticeRegionText,
     isJangseongNotice,
@@ -939,6 +1213,7 @@
     mergeUniqueNotices,
     amountBucket,
     matchesAmount,
+    noticeRegionMatch,
     regionMatch: noticeRegionMatch,
     STATUS_LABEL,
     HISTORY_STATUS_LABEL,

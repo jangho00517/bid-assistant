@@ -450,5 +450,161 @@ check('API: A값 합산항목', () => {
   assert.equal(r.items.length, 2);
 });
 
+/* ---------- 철콘 단독 투찰 판별 (v1.0.7) ---------- */
+check('철콘 판별: 단독 가능 — 면허제한이 철근ㆍ콘크리트공사업 하나', () => {
+  const rows = [
+    { bidNtceNo: 'R1', bidNtceOrd: '000', lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '철근ㆍ콘크리트공사업/4994', permsnIndstrytyList: '', indstrytyMfrcFldList: '' }
+  ];
+  const ev = CORE.evaluateRcSoloEligibility({ name: '농로 정비공사' }, rows);
+  assert.equal(ev.soloEligible, true);
+  assert.equal(ev.soloStatus, 'eligible');
+  assert.equal(ev.licenseSummary, '철근ㆍ콘크리트공사업');
+  assert.equal(ev.regionOk, null);
+});
+
+check('철콘 판별: 복합면허(같은 그룹에 철콘+타업종) 제외', () => {
+  const rows = [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '토목공사업/0001' },
+    { lmtGrpNo: '1', lmtSno: '2', lcnsLmtNm: '철근ㆍ콘크리트공사업/4994' }
+  ];
+  const ev = CORE.evaluateRcSoloEligibility({}, rows);
+  assert.equal(ev.soloEligible, false);
+  assert.equal(ev.soloStatus, 'complex');
+  assert.ok(ev.licenseSummary.indexOf('토목공사업') >= 0 && ev.licenseSummary.indexOf('철근ㆍ콘크리트공사업') >= 0);
+
+  // 한 셀에 쉼표로 두 면허가 함께 적힌 경우도 복합면허
+  const ev2 = CORE.evaluateRcSoloEligibility({}, [{ lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '토목공사업/0001, 철근ㆍ콘크리트공사업/4994' }]);
+  assert.equal(ev2.soloEligible, false);
+  assert.equal(ev2.soloStatus, 'complex');
+});
+
+check('철콘 판별: 철콘이 아닌 다른 면허만 있으면 제외(other)', () => {
+  const ev = CORE.evaluateRcSoloEligibility({}, [{ lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '토목공사업/0001' }]);
+  assert.equal(ev.soloEligible, false);
+  assert.equal(ev.soloStatus, 'other');
+  assert.equal(ev.licenseSummary, '토목공사업');
+});
+
+check('철콘 판별: OR 허용 — 허용업종에 철콘 / 다른 제한그룹이 철콘', () => {
+  // 1) 면허제한은 토목이지만 허용업종(대체)에 철콘이 있음
+  const byAllowed = CORE.evaluateRcSoloEligibility({}, [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '토목공사업/0001', permsnIndstrytyList: '[철근ㆍ콘크리트공사업/4994]' }
+  ]);
+  assert.equal(byAllowed.soloEligible, true);
+  assert.equal(byAllowed.soloStatus, 'eligible');
+  assert.ok(byAllowed.licenseSummary.indexOf('허용: 철근ㆍ콘크리트공사업') >= 0);
+
+  // 허용업종 목록이 [1^업종명] 형식이어도 인식
+  const byAllowed2 = CORE.evaluateRcSoloEligibility({}, [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '토목공사업/0001', permsnIndstrytyList: '[1^철근ㆍ콘크리트공사업][2^건축공사업]' }
+  ]);
+  assert.equal(byAllowed2.soloEligible, true);
+
+  // 2) 제한그룹이 여러 개이고 그중 하나가 철콘뿐이면 가능 (그룹 간 OR)
+  const byGroup = CORE.evaluateRcSoloEligibility({}, [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '조경공사업/4992' },
+    { lmtGrpNo: '2', lmtSno: '1', lcnsLmtNm: '철근ㆍ콘크리트공사업/4994' }
+  ]);
+  assert.equal(byGroup.soloEligible, true);
+  assert.equal(byGroup.soloStatus, 'eligible');
+  assert.ok(byGroup.licenseSummary.indexOf(' 또는 ') >= 0);
+});
+
+check('철콘 판별: 대업종 + 주력분야(indstrytyMfrcFldList)가 철콘일 때만 가능', () => {
+  const rcOnly = CORE.evaluateRcSoloEligibility({}, [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '지반조성ㆍ포장공사업/4989', indstrytyMfrcFldList: '[1^철근ㆍ콘크리트공사]' }
+  ]);
+  assert.equal(rcOnly.soloEligible, true);
+  assert.equal(rcOnly.soloStatus, 'eligible');
+
+  // 다른 주력분야를 함께 요구하면 단독 불가
+  const mixed = CORE.evaluateRcSoloEligibility({}, [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '지반조성ㆍ포장공사업/4989', indstrytyMfrcFldList: '[1^철근ㆍ콘크리트공사][2^포장공사]' }
+  ]);
+  assert.equal(mixed.soloEligible, false);
+  assert.equal(mixed.soloStatus, 'complex');
+
+  // 철콘이 아닌 주력분야만 있으면 불가
+  const otherField = CORE.evaluateRcSoloEligibility({}, [
+    { lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '지반조성ㆍ포장공사업/4989', indstrytyMfrcFldList: '[1^포장공사]' }
+  ]);
+  assert.equal(otherField.soloEligible, false);
+});
+
+check('철콘 판별: 면허 정보가 없으면 미확인(unknown)', () => {
+  const none = CORE.evaluateRcSoloEligibility({}, []);
+  assert.equal(none.soloEligible, null);
+  assert.equal(none.soloStatus, 'unknown');
+  const nul = CORE.evaluateRcSoloEligibility({}, null);
+  assert.equal(nul.soloEligible, null);
+  assert.equal(nul.soloStatus, 'unknown');
+  // 빈 필드만 있는 row 도 미확인
+  const blank = CORE.evaluateRcSoloEligibility({}, [{ bidNtceNo: 'R1', lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '', permsnIndstrytyList: '', indstrytyMfrcFldList: '' }]);
+  assert.equal(blank.soloStatus, 'unknown');
+});
+
+check('철콘 판별: 참가가능지역(prtcptPsblRgnRows) 판별', () => {
+  const lic = [{ lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '철근ㆍ콘크리트공사업/4994' }];
+  const r = (names) => names.map((n, i) => ({ lmtSno: String(i + 1), prtcptPsblRgnNm: n }));
+  const jeonguk = CORE.evaluateRcSoloEligibility({}, lic, r(['전국']));
+  assert.equal(jeonguk.regionOk, true);
+  assert.equal(jeonguk.regionSummary, '전국');
+
+  const jn = CORE.evaluateRcSoloEligibility({}, lic, r(['전남광주통합특별시 목포시', '전남광주통합특별시 장성군', '전남광주통합특별시 여수시', '전남광주통합특별시 순천시']));
+  assert.equal(jn.regionOk, true);
+  assert.ok(jn.regionSummary.indexOf('장성군') >= 0 && jn.regionSummary.indexOf('외 1개 지역') >= 0);
+
+  const js = CORE.evaluateRcSoloEligibility({}, lic, r(['전라남도 장성군']));
+  assert.equal(js.regionOk, true);
+
+  const busan = CORE.evaluateRcSoloEligibility({}, lic, r(['부산광역시']));
+  assert.equal(busan.regionOk, false);
+  assert.equal(busan.regionSummary, '부산광역시');
+
+  // regionRows 가 없으면 regionOk null
+  const noRegion = CORE.evaluateRcSoloEligibility({}, lic);
+  assert.equal(noRegion.regionOk, null);
+});
+
+check('철콘 판별: 업종 문자열 파싱 (이름/코드 · [..] · [1^..])', () => {
+  assert.deepEqual(CORE.parseIndustryNames('조경식재ㆍ시설물공사업/4993'), ['조경식재ㆍ시설물공사업']);
+  assert.deepEqual(CORE.parseIndustryNames('[전문소방시설관리업/2841],[전문소방시설관리업/2841]'), ['전문소방시설관리업']);
+  assert.deepEqual(CORE.parseIndustryNames('[1^조경식재공사][2^전문건설공사]'), ['조경식재공사', '전문건설공사']);
+  assert.deepEqual(CORE.parseIndustryNames('토목공사업/0001, 철근ㆍ콘크리트공사업/4994'), ['토목공사업', '철근ㆍ콘크리트공사업']);
+  assert.equal(CORE.isRcLicenseName('철근ㆍ콘크리트공사업'), true);
+  assert.equal(CORE.isRcLicenseName('철콘'), true);
+  assert.equal(CORE.isRcLicenseName('건축공사업'), false);
+});
+
+check('철콘 판별: 목록 필터(solo/rc) 와 API 매핑에 반영', () => {
+  const list = [
+    { id: 'a', name: '철콘 단독', category: '', soloStatus: 'eligible', soloEligible: true, price: 1 },
+    { id: 'b', name: '복합면허', category: '', soloStatus: 'complex', soloEligible: false, price: 1 },
+    { id: 'c', name: '타업종', category: '', soloStatus: 'other', soloEligible: false, price: 1 },
+    { id: 'd', name: '미확인', category: '', soloStatus: 'unknown', soloEligible: null, price: 1 },
+    { id: 'e', name: '엑셀 철근콘크리트', category: '철근·콘크리트공사업', price: 1 },
+    { id: 'f', name: '엑셀 조경', category: '조경공사업', price: 1 }
+  ];
+  assert.deepEqual(CORE.filterNotices(list, { industry: 'solo' }).map((n) => n.id), ['a', 'e']);
+  assert.deepEqual(CORE.filterNotices(list, { industry: 'rc' }).map((n) => n.id), ['a', 'b', 'd', 'e']);
+  assert.equal(CORE.filterNotices(list, { industry: 'all' }).length, 6);
+
+  const n = CORE.mapApiNotice({
+    bidNtceNo: 'R26BK1', bidNtceOrd: '000', bidNtceNm: '테스트 공사',
+    soloEligible: true, soloStatus: 'eligible', soloReason: '면허제한이 철콘',
+    licenseSummary: '철근ㆍ콘크리트공사업', regionOk: true, regionSummary: '전라남도', eligCheckedAt: 123
+  });
+  assert.equal(n.soloEligible, true);
+  assert.equal(n.soloStatus, 'eligible');
+  assert.equal(n.licenseSummary, '철근ㆍ콘크리트공사업');
+  assert.equal(n.regionOk, true);
+  assert.equal(n.regionSummary, '전라남도');
+  assert.equal(n.eligCheckedAt, 123);
+
+  // 지역 확인 결과가 불일치면 지역 필터에서 제외
+  assert.equal(CORE.noticeRegionMatch({ region: '전남광주', regionOk: false }, 'gjjn'), false);
+  assert.equal(CORE.noticeRegionMatch({ region: '부산광역시', regionOk: true, regionSummary: '전라남도' }, 'gjjn'), true);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (typeof process !== 'undefined') process.exitCode = failed ? 1 : 0;

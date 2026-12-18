@@ -160,6 +160,13 @@
     clearTimeout(timer);
     bumpUsage(1);
 
+    if (res && res.status === 429) {
+      const err = new Error('요청 한도를 초과했습니다(HTTP 429). 잠시 후 다시 시도해 주세요.');
+      err.code = '22';
+      err.httpStatus = 429;
+      throw err;
+    }
+
     const text = await res.text();
     let payload;
     try {
@@ -299,10 +306,12 @@
 
     if (!chosen || !first) {
       const j = await mergeJangseong();
+      const elig = options.verifyEligibility ? await enrichEligibility(j.items, options) : {};
       return Object.assign(
         { items: j.items, totalCount: j.items.length, pages: 0, mode: j.items.length ? 'jangseong' : 'empty' },
         meta,
-        j.meta
+        j.meta,
+        elig
       );
     }
 
@@ -332,6 +341,7 @@
 
     const merged = await mergeJangseong();
     const items = CORE.mergeUniqueNotices(all, merged.items);
+    const elig = options.verifyEligibility ? await enrichEligibility(items, options) : {};
     return Object.assign(
       {
         items,
@@ -341,7 +351,8 @@
       },
       meta,
       merged.meta,
-      { jangseongAdded: Math.max(0, items.length - all.length) }
+      { jangseongAdded: Math.max(0, items.length - all.length) },
+      elig
     );
   }
 
@@ -387,6 +398,295 @@
       await sleep(80);
     }
     return { items: [], totalCount: 0, error: lastError ? lastError.message : '' };
+  }
+
+  /* ---------------------------------------------------------
+     면허제한 · 참가가능지역 확인 (v1.0.7)
+     - getBidPblancListInfoLicenseLimit02  (inqryDiv=2, bidNtceNo, bidNtceOrd)
+     - getBidPblancListInfoPrtcptPsblRgn02 (inqryDiv=2, bidNtceNo, bidNtceOrd)
+     후보 공고마다 호출해 soloEligible/soloStatus/licenseSummary/regionOk/regionSummary 를 붙인다.
+     이미 확인한 공고번호+차수는 localStorage 캐시를 재사용한다.
+     --------------------------------------------------------- */
+  const OP_LICENSE_LIMIT = 'getBidPblancListInfoLicenseLimit02';
+  const OP_PRTCPS_RGN = 'getBidPblancListInfoPrtcptPsblRgn02';
+  const ELIG_CACHE_KEY = 'bidassistant.elig.v1';
+  const ELIG_CACHE_TTL = 12 * 3600 * 1000;
+  const ELIG_MAX_VERIFY = 60;
+  const ELIG_CONCURRENCY = 4;
+
+  function readEligibilityCache() {
+    try {
+      const raw = localStorage.getItem(ELIG_CACHE_KEY);
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function writeEligibilityCache(map) {
+    try {
+      const now = Date.now();
+      const out = {};
+      Object.keys(map).forEach((k) => {
+        const v = map[k];
+        if (!v || !v.at) return;
+        if (now - v.at > ELIG_CACHE_TTL) return;
+        out[k] = v;
+      });
+      localStorage.setItem(ELIG_CACHE_KEY, JSON.stringify(out));
+    } catch (e) { /* 저장 공간 부족 등은 무시 */ }
+  }
+
+  function clearEligibilityCache() {
+    try { localStorage.removeItem(ELIG_CACHE_KEY); } catch (e) { /* ignore */ }
+  }
+
+  function eligCacheKey(no, ord) {
+    return String(no || '').trim() + '#' + String(ord || '000').trim().padStart(3, '0');
+  }
+
+  function rawNoticeKey(it) {
+    const o = it || {};
+    let no = String(o.bidNtceNo || o.noticeNo || o.no || '').trim();
+    let ord = String(o.bidNtceOrd || o.noticeOrd || '').trim();
+    const parts = no.split('-');
+    if (parts.length > 1 && /^\d{1,3}$/.test(parts[parts.length - 1])) {
+      if (!ord) ord = parts[parts.length - 1];
+      no = parts.slice(0, -1).join('-');
+    }
+    return { no: no, ord: (ord || '000').padStart(3, '0') };
+  }
+
+  function compactLicenseRow(r) {
+    const o = r || {};
+    return {
+      lmtGrpNo: o.lmtGrpNo !== undefined ? String(o.lmtGrpNo) : '',
+      lmtSno: o.lmtSno !== undefined ? String(o.lmtSno) : '',
+      lcnsLmtNm: o.lcnsLmtNm !== undefined ? String(o.lcnsLmtNm) : '',
+      permsnIndstrytyList: o.permsnIndstrytyList !== undefined ? String(o.permsnIndstrytyList) : '',
+      indstrytyMfrcFldList: o.indstrytyMfrcFldList !== undefined ? String(o.indstrytyMfrcFldList) : ''
+    };
+  }
+
+  function compactRegionRow(r) {
+    const o = r || {};
+    return {
+      lmtSno: o.lmtSno !== undefined ? String(o.lmtSno) : '',
+      prtcptPsblRgnNm: o.prtcptPsblRgnNm !== undefined ? String(o.prtcptPsblRgnNm) : ''
+    };
+  }
+
+  async function fetchLicenseRows(ctx, no, ord) {
+    const res = await tryVariants('bid', OP_LICENSE_LIMIT, [
+      { pageNo: 1, numOfRows: 50, inqryDiv: 2, bidNtceNo: no, bidNtceOrd: ord }
+    ], ctx);
+    return res.items || [];
+  }
+
+  async function fetchRegionRows(ctx, no, ord) {
+    const res = await tryVariants('bid', OP_PRTCPS_RGN, [
+      { pageNo: 1, numOfRows: 50, inqryDiv: 2, bidNtceNo: no, bidNtceOrd: ord }
+    ], ctx);
+    return res.items || [];
+  }
+
+  function isFatalEligError(e) {
+    const c = e && e.code ? String(e.code) : '';
+    return c === '20' || c === '22' || c === '30' || c === '31';
+  }
+
+  /**
+   * 1단계 목록 결과에 면허제한·참가가능지역을 확인해 붙인다.
+   * options: { key, proxy, wantRegion, maxVerify, concurrency, onProgress }
+   */
+  async function enrichEligibility(items, options) {
+    const opts = options || {};
+    const list = Array.isArray(items) ? items : [];
+    const maxVerify = Math.min(120, Math.max(1, Number(opts.maxVerify) || ELIG_MAX_VERIFY));
+    const concurrency = Math.min(8, Math.max(1, Number(opts.concurrency) || ELIG_CONCURRENCY));
+    const wantRegion = opts.wantRegion !== false;
+    const cache = readEligibilityCache();
+    let cacheDirty = false;
+    let cachedCount = 0;
+
+    // 기본값: 모두 미확인
+    list.forEach((it) => {
+      if (!it || typeof it !== 'object') return;
+      if (!it.soloStatus || it.soloEligible === undefined) {
+        it.soloEligible = null;
+        it.soloStatus = 'unknown';
+        it.soloReason = '면허 확인 전';
+        it.licenseSummary = '';
+        it.regionOk = null;
+        it.regionSummary = '';
+        it.eligCheckedAt = 0;
+      }
+    });
+
+    const now = Date.now();
+    // 1차 결과 중 지역·기본 조건(마감 전)을 통과한 후보만 확인한다
+    const candidates = list.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      const m = CORE.mapApiNotice(it);
+      if (m.deadline) {
+        const d = CORE.parseDate(m.deadline);
+        if (d) {
+          const t = new Date(d.date + 'T' + (d.time || '23:59') + ':00');
+          if (!isNaN(t.getTime()) && t.getTime() < now) return false;
+        }
+      }
+      if (wantRegion && !CORE.regionFlags([m.region, m.agency, m.name, m.category].join(' ')).gjjn) return false;
+      return true;
+    });
+
+    // 우선순위: 장성군 → 철콘 표기 → 마감임박
+    const rankOf = (it) => {
+      const m = CORE.mapApiNotice(it);
+      let score = 0;
+      if (CORE.isJangseongNotice(m)) score += 1000;
+      if (CORE.isReinforcedConcrete([m.category, m.name].join(' '))) score += 500;
+      const dl = m.deadline ? Date.parse(m.deadline.replace(' ', 'T')) : Infinity;
+      return { score: score, dl: isFinite(dl) ? dl : Infinity };
+    };
+    candidates.sort((a, b) => {
+      const ra = rankOf(a), rb = rankOf(b);
+      if (ra.score !== rb.score) return rb.score - ra.score;
+      return ra.dl - rb.dl;
+    });
+    const targets = candidates.slice(0, maxVerify);
+    const skipped = Math.max(0, candidates.length - targets.length);
+
+    let done = 0;
+    let abortError = null;
+
+    const applyResult = (it, ev, extra) => {
+      it.soloEligible = ev.soloEligible;
+      it.soloStatus = ev.soloStatus;
+      it.soloReason = ev.reason || '';
+      it.licenseSummary = ev.licenseSummary || '';
+      it.regionOk = ev.regionOk;
+      it.regionSummary = ev.regionSummary || '';
+      it.eligCheckedAt = (extra && extra.at) || Date.now();
+      if (extra && extra.error) it.eligError = extra.error;
+    };
+
+    const verifyOne = async (it) => {
+      const m = CORE.mapApiNotice(it);
+      const k = rawNoticeKey(it);
+      const ck = eligCacheKey(k.no, k.ord);
+      const hit = cache[ck];
+      if (hit && hit.at && (Date.now() - hit.at) < ELIG_CACHE_TTL) {
+        const ev = CORE.evaluateRcSoloEligibility(m, hit.licenseRows || [], hit.regionRows || []);
+        applyResult(it, ev, { at: hit.at });
+        cachedCount += 1;
+        return;
+      }
+      const ctx = { key: opts.key, proxy: opts.proxy, timeout: opts.timeout };
+      let licenseRows = [];
+      let regionRows = [];
+      let errMsg = '';
+      let fatal = null;
+
+      try {
+        licenseRows = await fetchLicenseRows(ctx, k.no, k.ord);
+      } catch (e) {
+        errMsg = e.message || '면허제한 조회 실패';
+        if (isFatalEligError(e)) fatal = e;
+      }
+      if (!fatal) {
+        await sleep(60);
+        try {
+          regionRows = await fetchRegionRows(ctx, k.no, k.ord);
+        } catch (e) {
+          errMsg = errMsg || e.message || '참가가능지역 조회 실패';
+          if (isFatalEligError(e)) fatal = e;
+        }
+      }
+
+      if (fatal) {
+        abortError = fatal;
+        return;
+      }
+
+      const ev = CORE.evaluateRcSoloEligibility(m, licenseRows, regionRows);
+      applyResult(it, ev, { error: errMsg });
+      if (!errMsg) {
+        cache[ck] = {
+          at: Date.now(),
+          licenseRows: licenseRows.map(compactLicenseRow),
+          regionRows: regionRows.map(compactRegionRow)
+        };
+        cacheDirty = true;
+      }
+    };
+
+    if (targets.length) {
+      let next = 0;
+      const workers = [];
+      const total = targets.length;
+      const runWorker = async () => {
+        while (true) {
+          if (abortError) return;
+          const idx = next;
+          next += 1;
+          if (idx >= total) return;
+          const it = targets[idx];
+          try {
+            await verifyOne(it);
+          } catch (e) {
+            if (isFatalEligError(e)) abortError = e;
+          }
+          done += 1;
+          if (typeof opts.onProgress === 'function') {
+            opts.onProgress({ phase: 'verify', done: done, total: total });
+          }
+          await sleep(40);
+        }
+      };
+      for (let w = 0; w < Math.min(concurrency, total); w++) workers.push(runWorker());
+      await Promise.all(workers);
+    }
+
+    if (cacheDirty) writeEligibilityCache(cache);
+
+    // 확인하지 못한 대상은 unknown 사유를 남긴다
+    targets.forEach((it) => {
+      if (!it.eligCheckedAt) {
+        it.soloEligible = null;
+        it.soloStatus = 'unknown';
+        it.soloReason = abortError ? '호출 한도·인증 오류로 확인 중단' : '확인 전';
+        if (it.regionOk === undefined) it.regionOk = null;
+        if (it.regionSummary === undefined) it.regionSummary = '';
+        if (it.licenseSummary === undefined) it.licenseSummary = '';
+      }
+    });
+    list.forEach((it) => {
+      if (it && typeof it === 'object' && !it.eligCheckedAt && skipped) {
+        if (it.soloReason === '면허 확인 전') it.soloReason = '확인 대상 수 초과';
+      }
+    });
+
+    const tally = { eligible: 0, complex: 0, other: 0, unknown: 0 };
+    targets.forEach((it) => {
+      if (it.soloStatus === 'eligible') tally.eligible += 1;
+      else if (it.soloStatus === 'complex') tally.complex += 1;
+      else if (it.soloStatus === 'other') tally.other += 1;
+      else tally.unknown += 1;
+    });
+
+    return {
+      verifyApplied: true,
+      verifyTotal: targets.length,
+      verifySkipped: skipped,
+      verifyEligible: tally.eligible,
+      verifyComplex: tally.complex,
+      verifyOther: tally.other,
+      verifyUnknown: tally.unknown,
+      verifyCached: cachedCount,
+      verifyAborted: !!abortError,
+      verifyError: abortError ? (abortError.message || '') : ''
+    };
   }
 
   /** 기초금액 조회 */
@@ -521,11 +821,21 @@
 
   root.NaraApi = {
     SERVICES,
+    OP_LICENSE_LIMIT,
+    OP_PRTCPS_RGN,
+    ELIG_CACHE_KEY,
     buildUrl,
     wrapProxy,
     cleanKey,
     testKey,
     fetchNotices,
+    enrichEligibility,
+    fetchLicenseRows,
+    fetchRegionRows,
+    readEligibilityCache,
+    writeEligibilityCache,
+    clearEligibilityCache,
+    eligCacheKey,
     fetchBsisAmount,
     fetchAValue,
     fetchResult,

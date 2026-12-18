@@ -15,7 +15,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="입찰 보조">
-  <link rel="stylesheet" href="./styles.css?v=1.0.6">
+  <link rel="stylesheet" href="./styles.css?v=1.0.7">
 </head>
 <body>
   <header class="app-header">
@@ -36,7 +36,7 @@
         <div class="card-head">
           <div>
             <h2>나라장터 실시간</h2>
-            <p class="sub">공사 공고를 불러와 철콘 · 광주전남으로 걸러 봅니다. 장성군 공고는 맨 위에 모아 보여줍니다</p>
+            <p class="sub">공사 공고의 면허제한·참가가능지역을 확인해 <b>철콘 하나만으로 투찰 가능한 공고</b>만 골라 보여줍니다. 장성군 공고는 맨 위에 모입니다</p>
           </div>
           <span class="pill pill-muted" id="apiBadge">키 미등록</span>
         </div>
@@ -50,11 +50,11 @@
           <button class="chip" data-days="7" type="button">최근 7일</button>
         </div>
         <div class="check-row">
-          <label class="check"><input type="checkbox" id="apiFilterRc" checked><span>철근콘크리트만</span></label>
+          <label class="check"><input type="checkbox" id="apiFilterSolo" checked><span>철콘 단독 투찰만</span></label>
           <label class="check"><input type="checkbox" id="apiFilterRgn" checked><span>광주·전남(장성 포함)만</span></label>
         </div>
         <button class="btn btn-primary btn-block" id="apiFetch" type="button">실시간 공고 불러오기</button>
-        <p class="hint" id="apiStatus">키를 저장하면 바로 조회할 수 있습니다. 키는 이 브라우저(localStorage)에만 저장되고 서버로 보내지 않습니다.</p>
+        <p class="hint" id="apiStatus">키를 저장하면 바로 조회할 수 있습니다. ‘철콘 단독 투찰만’을 켜면 공고별 면허제한(나라장터 면허제한정보)·참가가능지역을 확인해 철콘 면허 하나로 투찰 가능한 공고(soloEligible)만 남깁니다. 키는 이 브라우저(localStorage)에만 저장됩니다.</p>
       </div>
 
       <div class="card">
@@ -88,12 +88,14 @@
         </div>
         <div class="chip-row quick-row">
           <button class="chip chip-jangseong" id="chipJangseong" type="button" aria-pressed="false">📍 장성군만</button>
+          <button class="chip chip-complex" id="chipIncludeComplex" type="button" aria-pressed="false">복합면허·미확인 포함</button>
         </div>
         <div class="select-grid">
           <label class="mini-field"><span>업종</span>
             <select id="filterIndustry" class="input">
+              <option value="solo">철콘 단독 투찰만</option>
+              <option value="rc">철콘 관련 전체(복합·미확인 포함)</option>
               <option value="all">전체</option>
-              <option value="rc">철콘/철근콘크리트</option>
             </select>
           </label>
           <label class="mini-field"><span>지역</span>
@@ -245,8 +247,9 @@
         <div class="card-head"><h2>기본값</h2><p class="sub">새 계산과 공고 등록에 쓰입니다</p></div>
         <label class="field"><span class="field-label">기본 업종</span>
           <select id="setIndustry" class="input">
+            <option value="solo">철콘 단독 투찰만</option>
+            <option value="rc">철콘 관련 전체(복합·미확인 포함)</option>
             <option value="all">전체</option>
-            <option value="rc">철콘/철근콘크리트</option>
           </select>
         </label>
         <label class="field"><span class="field-label">기본 지역</span>
@@ -329,8 +332,8 @@
   <div class="modal-root" id="modalRoot" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
-  <script src="./app-core.js?v=1.0.6" defer></script>
-  <script src="./app-api.js?v=1.0.6" defer></script>
-  <script src="./app.js?v=1.0.6" defer></script>
+  <script src="./app-core.js?v=1.0.7" defer></script>
+  <script src="./app-api.js?v=1.0.7" defer></script>
+  <script src="./app.js?v=1.0.7" defer></script>
 </body>
 </html>
