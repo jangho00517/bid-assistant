@@ -245,6 +245,47 @@
   const GJ_JN_RE = /광주|전남|전라남도|전남광주/;
   // 전남 22개 시·군 — 발주처가 익산지방국토관리청 등 다른 지역이어도 현장·공고명에 시·군명만 있는 경우를 잡는다
   const JN_COUNTY_RE = /목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안/;
+  // 장성 이외의 전남 시·군명 (뒤에 시·군 또는 구분자가 오는 것만 — '순천국토관리사무소' 같은 기관명은 제외)
+  const OTHER_JN_COUNTY_RE = /(?:목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|완도|진도|신안)(?:시|군)?(?=$|[\s,;/()\[\]]|청|전남|전라|광주)/;
+  // 전남 도 전체(광역) 표기 — '전남광주통합특별시'도 포함하지만, 통합특별시 뒤에 시·군이 붙으면 위 OTHER_JN_COUNTY_RE 에서 걸러진다
+  const JN_PROVINCE_RE = /전라남도|전남광주|전남/;
+
+  /**
+   * 지역제한 문자열이 장성군 업체에 허용되는 제한인지 (v1.0.10)
+   *  - 전국(제한 없음) → true
+   *  - 장성 포함 → true (장성 이외 지역이 함께 적혀도 허용)
+   *  - 전라남도 / 전남 / 전남광주 도 전체 허용 → true (예: '전라남도', '전라남도, 광주광역시')
+   *    단, 장성 이외의 특정 전남 시·군명(신안군·영암군 등)이 함께 적혀 있고 장성이 없으면 그 시·군 제한으로 보고 false
+   *  - 광주광역시 단독, 그 밖의 타 시·도 단독 → false
+   */
+  function isJangseongEligibleRegion(regionText) {
+    const s = String(regionText || '');
+    if (!s.trim()) return false;
+    if (/전국|제한\s*없음/.test(s)) return true;
+    if (JANGSEONG_RE.test(s)) return true;
+    if (OTHER_JN_COUNTY_RE.test(s)) return false;
+    if (JN_PROVINCE_RE.test(s)) return true;
+    return false;
+  }
+
+  /** 공고 한 건이 '장성군 투찰 가능'(장성·전남 전체·전국) 지역제한에 해당하는지 (v1.0.10) */
+  function noticeJangseongEligible(n) {
+    const o = n || {};
+    if (o.jangseongOk === true) return true;
+    if (o.jangseongOk === false) return false;
+    if (o.regionOk === false) return false;
+    // v1.0.10 이전에 확인해 저장한(또는 샘플) 공고: 참가가능지역 요약(regionSummary)이 있으면 그걸로 판단
+    const summary = String(o.regionSummary || '').trim();
+    if (summary) {
+      if (/전국|제한\s*없음/.test(summary)) return true;
+      if (summary.indexOf('외 ') < 0) return isJangseongEligibleRegion(summary);
+      if (JANGSEONG_RE.test(summary)) return true;
+    }
+    // 확인 결과가 없는 공고(확인 전·엑셀·구버전 저장): 공고의 지역·발주처 문자열로 판단
+    const regionText = [o.region, o.agency].join(' ').trim();
+    if (regionText) return isJangseongEligibleRegion(regionText);
+    return JANGSEONG_RE.test(String(o.name || ''));
+  }
 
   /** 공고 한 건의 지역 판단용 텍스트 (지역·발주처·공고명·업종) */
   function noticeRegionText(n) {
@@ -470,7 +511,7 @@
     return { ok: false, via: '', reason: reqOther.length ? '철콘 외 업종 필수' : '' };
   }
 
-  /** 참가가능지역 row들 → { regionOk, regionSummary } */
+  /** 참가가능지역 row들 → { regionOk, regionSummary, jangseongOk } */
   function evaluateRegionRows(regionRows) {
     const rows = Array.isArray(regionRows) ? regionRows : [];
     const names = [];
@@ -479,15 +520,16 @@
       parseRegionNames(pick(o, ['prtcptPsblRgnNm', '참가가능지역명', 'region']))
         .forEach((n) => { if (names.indexOf(n) < 0) names.push(n); });
     });
-    if (!names.length) return { regionOk: null, regionSummary: '' };
+    if (!names.length) return { regionOk: null, regionSummary: '', jangseongOk: null };
     if (names.some((n) => /전국|제한\s*없음/.test(n))) {
-      return { regionOk: true, regionSummary: '전국' };
+      return { regionOk: true, regionSummary: '전국', jangseongOk: true };
     }
-    const flags = regionFlags(names.join(' '));
+    const joined = names.join(' ');
+    const flags = regionFlags(joined);
     const summary = names.length <= 3
       ? names.join(', ')
       : names.slice(0, 3).join(', ') + ' 외 ' + (names.length - 3) + '개 지역';
-    return { regionOk: flags.gjjn, regionSummary: summary };
+    return { regionOk: flags.gjjn, regionSummary: summary, jangseongOk: isJangseongEligibleRegion(joined) };
   }
 
   /**
@@ -516,7 +558,8 @@
         reason: '면허제한 정보가 내려오지 않았습니다.',
         licenseSummary: '',
         regionOk: region.regionOk,
-        regionSummary: region.regionSummary
+        regionSummary: region.regionSummary,
+        jangseongOk: region.jangseongOk
       };
     }
 
@@ -578,7 +621,8 @@
       reason: reason,
       licenseSummary: licenseSummary,
       regionOk: region.regionOk,
-      regionSummary: region.regionSummary
+      regionSummary: region.regionSummary,
+      jangseongOk: region.jangseongOk
     };
   }
 
@@ -1252,6 +1296,7 @@
       licenseSummary: String(it.licenseSummary || ''),
       regionOk: it.regionOk === true ? true : (it.regionOk === false ? false : null),
       regionSummary: String(it.regionSummary || ''),
+      jangseongOk: it.jangseongOk === true ? true : (it.jangseongOk === false ? false : null),
       eligCheckedAt: Number(it.eligCheckedAt) || 0,
       createdAt: Date.now()
     };
@@ -1324,6 +1369,8 @@
     const text = [n.region, n.agency, n.name, n.category].join(' ');
     const flags = regionFlags(text);
     if (region === 'gjjn') return n.regionOk === true || flags.gjjn;
+    // v1.0.10: 장성군 투찰 가능만(장성·전남전체·전국) — 타 시·군 단독 제한은 제외
+    if (region === 'eligible') return noticeJangseongEligible(n);
     if (region === 'jangseong') return flags.jangseong;
     return true;
   }
@@ -1507,6 +1554,8 @@
     regionFlags,
     noticeRegionText,
     isJangseongNotice,
+    isJangseongEligibleRegion,
+    noticeJangseongEligible,
     collectAgencyHints,
     industryLabel,
     RC_INDUSTRY_NAMES,

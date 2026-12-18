@@ -15,7 +15,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="입찰 보조">
-  <link rel="stylesheet" href="./styles.css?v=1.0.9">
+  <link rel="stylesheet" href="./styles.css?v=1.0.10">
 </head>
 <body>
   <header class="app-header">
@@ -51,7 +51,7 @@
         </div>
         <div class="check-row">
           <label class="check"><input type="checkbox" id="apiFilterSolo" checked><span>철콘 단독 투찰만</span></label>
-          <label class="check"><input type="checkbox" id="apiFilterRgn" checked><span>광주·전남(장성 포함)만</span></label>
+          <label class="check"><input type="checkbox" id="apiFilterRgn" checked><span>장성군 투찰 가능만(장성·전남전체·전국)</span></label>
         </div>
         <button class="btn btn-primary btn-block" id="apiFetch" type="button">실시간 공고 불러오기</button>
         <p class="hint" id="apiStatus">키를 저장하면 바로 조회할 수 있습니다. ‘철콘 단독 투찰만’을 켜면 공고별 면허제한(나라장터 면허제한정보)·참가가능지역을 확인해 철콘 면허 하나로 투찰 가능한 공고(soloEligible)만 남깁니다. 키는 이 브라우저(localStorage)에만 저장됩니다.</p>
@@ -69,7 +69,7 @@
           <button class="btn btn-primary" id="btnAgencyStats" type="button">📊 장성군 사정률 분석</button>
           <button class="btn btn-sm" id="btnAgencyStatsRefresh" type="button" title="12시간 캐시를 무시하고 다시 분석">↻ 새로 분석</button>
         </div>
-        <p class="hint" id="agencyStatus">최근 28일을 7일씩 4구간으로 나눠 장성군 낙찰현황을 조회해 사정률을 분석합니다. 저장된 공고의 수요기관코드(dminsttCd)를 우선 쓰고, 0건이면 공식 기관명·inqryDiv=1·지역 제한 없는 조회(14→56일)까지 폴백합니다. 결과는 12시간 캐시(표본 0건은 캐시 안 함)됩니다.</p>
+        <p class="hint" id="agencyStatus">최근 28일을 7일씩 4구간으로 나눠 장성군 낙찰현황을 조회해 사정률을 분석합니다. 저장된 공고의 수요기관코드(dminsttCd)를 우선 쓰고, 0건이면 공식 기관명·inqryDiv=1·지역 제한 없는 조회(14→56일)·개찰결과 폴백까지 시도합니다. 결과는 12시간 캐시(표본 0건은 캐시 안 함)됩니다.</p>
         <div class="agency-result" id="agencyStatsResult" hidden></div>
       </div>
 
@@ -116,9 +116,10 @@
           </label>
           <label class="mini-field"><span>지역</span>
             <select id="filterRegion" class="input">
+              <option value="eligible">장성군 투찰 가능만(장성·전남전체·전국)</option>
+              <option value="gjjn">광주·전남 전체</option>
+              <option value="jangseong">장성군 공고만</option>
               <option value="all">전체</option>
-              <option value="gjjn">광주·전남</option>
-              <option value="jangseong">장성</option>
             </select>
           </label>
           <label class="mini-field"><span>금액대</span>
@@ -285,9 +286,10 @@
         </label>
         <label class="field"><span class="field-label">기본 지역</span>
           <select id="setRegion" class="input">
+            <option value="eligible">장성군 투찰 가능만(장성·전남전체·전국)</option>
+            <option value="gjjn">광주·전남 전체</option>
+            <option value="jangseong">장성군 공고만</option>
             <option value="all">전체</option>
-            <option value="gjjn">광주·전남</option>
-            <option value="jangseong">장성</option>
           </select>
         </label>
         <label class="field"><span class="field-label">기본 낙찰하한율</span>
@@ -363,8 +365,8 @@
   <div class="modal-root" id="modalRoot" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
-  <script src="./app-core.js?v=1.0.9" defer></script>
-  <script src="./app-api.js?v=1.0.9" defer></script>
-  <script src="./app.js?v=1.0.9" defer></script>
+  <script src="./app-core.js?v=1.0.10" defer></script>
+  <script src="./app-api.js?v=1.0.10" defer></script>
+  <script src="./app.js?v=1.0.10" defer></script>
 </body>
 </html>

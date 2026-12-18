@@ -7,7 +7,7 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.9';
+  const APP_VERSION = '1.0.10';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -15,11 +15,12 @@
   const esc = CORE.escapeHtml;
 
   // v1.0.7: 기본 업종 필터를 '철콘 단독 투찰만'(solo)으로 둔다. 저장 데이터 구조 버전
-  const DB_VERSION = 2;
-  const DEFAULT_SETTINGS = { industry: 'solo', region: 'all', floorRate: 87.745, rate: 100, rounding: 'round' };
+  // v1.0.10: 기본 지역 필터를 '장성군 투찰 가능만'(eligible)으로 두며 DB_VERSION 3 으로 올린다.
+  const DB_VERSION = 3;
+  const DEFAULT_SETTINGS = { industry: 'solo', region: 'eligible', floorRate: 87.745, rate: 100, rounding: 'round' };
 
   let db = null;
-  let filters = { industry: 'solo', region: 'all', amount: 'all', status: 'all', q: '' };
+  let filters = { industry: 'solo', region: 'eligible', amount: 'all', status: 'all', q: '' };
   let sortMode = 'deadline';
   let renderLimit = 60;
   let apiDays = 3;
@@ -63,8 +64,12 @@
       // v1.0.6 → v1.0.7: 기본 업종 필터를 '철콘 단독 투찰만'(solo)으로 옮긴다
       if (!parsed.version || parsed.version < 2) {
         if (out.settings.industry === 'all' || !out.settings.industry) out.settings.industry = 'solo';
-        out.version = DB_VERSION;
       }
+      // v1.0.10: 기본 지역 필터를 '장성군 투찰 가능만'(eligible)으로 옮긴다
+      if (!parsed.version || parsed.version < 3) {
+        if (!out.settings.region || out.settings.region === 'all') out.settings.region = 'eligible';
+      }
+      if (!parsed.version || parsed.version < DB_VERSION) out.version = DB_VERSION;
       return out;
     } catch (e) {
       console.warn('저장 데이터를 읽지 못했습니다.', e);
@@ -314,8 +319,8 @@
         ? '아직 공고가 없습니다.<br>엑셀을 올리거나 <b>실시간 공고 불러오기를</b> 눌러 보세요.'
         : (filters.industry === 'solo'
           ? '‘철콘 단독 투찰만’ 조건에 맞는 공고가 없습니다.<br><b>복합면허·미확인 포함</b>을 켜거나 <b>필터 초기화</b>를 눌러 보세요.'
-          : (filters.region === 'jangseong'
-            ? '장성군 공고가 아직 없습니다.<br>‘실시간 공고 불러오기’로 최근 공고를 받아 보세요.'
+          : ((filters.region === 'eligible' || filters.region === 'jangseong')
+            ? '장성군 투찰 가능 공고가 없습니다.<br>지역 필터를 바꾸거나 ‘실시간 공고 불러오기’로 최근 공고를 받아 보세요.'
             : '조건에 맞는 공고가 없습니다.<br><b>필터 초기화</b>를 눌러 보세요.'));
     }
 
@@ -813,7 +818,7 @@
   }
 
   /* ---------------------------------------------------------
-     장성군 사정률 분석 (v1.0.8 → v1.0.9 수요기관코드·명칭 폴백)
+     장성군 사정률 분석 (v1.0.8 → v1.0.10 inqryDiv=1·개찰결과 폴백)
      --------------------------------------------------------- */
   const AGENCY_NAME = '장성군';
   const AGENCY_DAYS = 28;
@@ -832,7 +837,7 @@
     }
   }
 
-  /** 표본 0건일 때 보여 줄 "실제 시도한 기관명·코드 + API 응답 요약" (v1.0.9) */
+  /** 표본 0건일 때 보여 줄 "실제 시도한 기관명·코드 + API 응답 요약" (v1.0.9 → v1.0.10 반환/일치 건수) */
   function agencyAttemptsSummary(stats) {
     const list = (stats && Array.isArray(stats.attempts)) ? stats.attempts : [];
     let okN = 0, emptyN = 0, nodataN = 0, errorN = 0, calls = 0;
@@ -844,7 +849,7 @@
       else emptyN += 1;
       const label = String(x.label || x.value || '').trim();
       const div = (Number(x.inqryDiv) === 1) ? '·inqryDiv=1' : '';
-      let status = (Number(x.matched) || 0) + '건';
+      let status = '반환 ' + (Number(x.items) || 0) + '건 중 일치 ' + (Number(x.matched) || 0) + '건';
       if (x.status === 'nodata') status += '·코드03';
       else if (x.status === 'error') status += '·오류';
       else if (x.status === 'aborted') status += '·중단';
@@ -865,6 +870,7 @@
     meta.push('최근 ' + days + '일' + (stats.expanded ? ' (56일 확장)' : ''));
     meta.push('낙찰 ' + (stats.listCount || 0) + '건 중 사정률 확인 ' + a.count + '건' + (a.excluded ? ' · 제외 ' + a.excluded + '건' : ''));
     if (stats.mode && stats.mode.indexOf('fallback') === 0) meta.push('수요기관 제한 없이 장성 검색');
+    if (stats.mode && stats.mode.indexOf('openg') === 0) meta.push('개찰결과(개찰완료)에서 장성 검색');
     if (stats.matchedSource && stats.matchedSource.label) meta.push(stats.matchedSource.label);
     if (stats.fetchedAt) {
       const d = new Date(stats.fetchedAt);
@@ -1242,7 +1248,7 @@
       // 끄면 예전처럼 업종 조건 없이 전체를 보여 준다.
       const filtered = mapped.filter((n) => {
         if (wantSolo && n.soloEligible !== true) return false;
-        if (wantRgn && !CORE.noticeRegionMatch(n, 'gjjn')) return false;
+        if (wantRgn && !CORE.noticeRegionMatch(n, 'eligible')) return false;
         return true;
       });
       const notes = [];
@@ -1282,7 +1288,7 @@
     const m = meta || {};
     const cond = [];
     if (m.wantSolo) cond.push('철콘 단독 투찰');
-    if (m.wantRgn) cond.push('광주·전남');
+    if (m.wantRgn) cond.push('장성군 투찰 가능');
     const sample = CORE.sortNoticesJangseongFirst(filtered.length ? filtered : all).slice(0, 6);
     const listHtml = sample.map((n) => {
       const elig = eligibilityLine(n);
@@ -1447,7 +1453,7 @@
   function renderSettings() {
     const s = db.settings;
     $('#setIndustry').value = s.industry || 'solo';
-    $('#setRegion').value = s.region || 'all';
+    $('#setRegion').value = s.region || 'eligible';
     $('#setFloor').value = Number(s.floorRate || 87.745).toFixed(3);
     $('#setRate').value = Number(s.rate || 100).toFixed(3);
     $('#setRounding').value = s.rounding || 'round';
@@ -1642,7 +1648,7 @@
     $('#filterAmount').addEventListener('change', (e) => { filters.amount = e.target.value; rerender(); });
     $('#filterStatus').addEventListener('change', (e) => { filters.status = e.target.value; rerender(); });
     $('#chipJangseong').addEventListener('click', () => {
-      filters.region = filters.region === 'jangseong' ? 'all' : 'jangseong';
+      filters.region = filters.region === 'jangseong' ? 'eligible' : 'jangseong';
       $('#filterRegion').value = filters.region;
       rerender();
     });
@@ -1654,7 +1660,7 @@
     });
     $('#sortSelect').addEventListener('change', (e) => { sortMode = e.target.value; renderNotices(); });
     $('#btnResetFilter').addEventListener('click', () => {
-      filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
+      filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'eligible', amount: 'all', status: 'all', q: '' };
       $('#searchInput').value = '';
       $('#filterIndustry').value = filters.industry;
       $('#filterRegion').value = filters.region;
@@ -1921,7 +1927,7 @@
 
   function init() {
     db = loadDb();
-    filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
+    filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'eligible', amount: 'all', status: 'all', q: '' };
     ensureCalc();
     try {
       const hit = API.readAgencyStats(AGENCY_NAME, AGENCY_DAYS);

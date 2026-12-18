@@ -806,5 +806,88 @@ check('v1.0.9: collectAgencyHints — dminsttCd 우선, 장성 무관 공고기�
   assert.deepEqual(e.names, []);
 });
 
+/* ---------- v1.0.10: 장성군 투찰 가능 지역제한 필터 ---------- */
+check('v1.0.10: isJangseongEligibleRegion — 전국·장성·전남 도 전체만 허용, 타 시·군·광주 단독 제외', () => {
+  assert.equal(CORE.isJangseongEligibleRegion('전국'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('제한없음'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('장성군'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도 장성군'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전남광주통합특별시 장성군'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도, 장성군'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전남'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전남광주'), true);
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도, 광주광역시'), true);
+  // 전남 도 전체 표기가 있어도 장성 이외 특정 시·군이 함께 있으면 장성이 없는 한 제외
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도 신안군'), false);
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도 영암군'), false);
+  assert.equal(CORE.isJangseongEligibleRegion('신안군'), false);
+  assert.equal(CORE.isJangseongEligibleRegion('전남광주통합특별시 목포시'), false);
+  assert.equal(CORE.isJangseongEligibleRegion('전라남도 신안군, 전라남도 장성군'), true);
+  // 광주광역시 단독·타 시·도 단독은 제외
+  assert.equal(CORE.isJangseongEligibleRegion('광주광역시'), false);
+  assert.equal(CORE.isJangseongEligibleRegion('부산광역시'), false);
+  // 기관명 속 지명(순천국토관리사무소)은 타 시·군 제한으로 보지 않는다
+  assert.equal(CORE.isJangseongEligibleRegion('전남광주 국토교통부 익산지방국토관리청 순천국토관리사무소'), true);
+  assert.equal(CORE.isJangseongEligibleRegion(''), false);
+});
+
+check('v1.0.10: evaluateRegionRows — jangseongOk: 전라남도 제한은 통과, 전라남도 신안군·광주 단독은 제외', () => {
+  const lic = [{ lmtGrpNo: '1', lmtSno: '1', lcnsLmtNm: '철근ㆍ콘크리트공사업/4994' }];
+  const r = (names) => names.map((n, i) => ({ lmtSno: String(i + 1), prtcptPsblRgnNm: n }));
+  const jn = CORE.evaluateRcSoloEligibility({}, lic, r(['전라남도']));
+  assert.equal(jn.regionOk, true);
+  assert.equal(jn.jangseongOk, true);
+  const shinan = CORE.evaluateRcSoloEligibility({}, lic, r(['전라남도 신안군']));
+  assert.equal(shinan.regionOk, true);    // 광주·전남 범위는 맞음
+  assert.equal(shinan.jangseongOk, false); // 장성군은 투찰 불가
+  const jeonguk = CORE.evaluateRcSoloEligibility({}, lic, r(['전국']));
+  assert.equal(jeonguk.jangseongOk, true);
+  const gwangju = CORE.evaluateRcSoloEligibility({}, lic, r(['광주광역시']));
+  assert.equal(gwangju.regionOk, true);
+  assert.equal(gwangju.jangseongOk, false);
+  const mixed = CORE.evaluateRcSoloEligibility({}, lic, r(['전라남도 신안군', '전라남도 장성군']));
+  assert.equal(mixed.jangseongOk, true);
+  const none = CORE.evaluateRcSoloEligibility({}, lic);
+  assert.equal(none.jangseongOk, null);
+});
+
+check('v1.0.10: 장성군 투찰 가능만 필터 — 신안군 발주여도 전라남도·전국 제한은 통과, 신안군·광주 단독 제한은 제외', () => {
+  const list = [
+    { id: 'a', name: '신안군 농로 정비공사', agency: '전남광주통합특별시 신안군', region: '전라남도 신안군',
+      regionOk: true, regionSummary: '전라남도', jangseongOk: true },
+    { id: 'b', name: '신안군 배수로 보수공사', agency: '전라남도 신안군', region: '전라남도 신안군',
+      regionOk: true, regionSummary: '전라남도 신안군', jangseongOk: false },
+    { id: 'c', name: '광주 보행환경 개선공사', agency: '광주광역시', region: '광주광역시',
+      regionOk: true, regionSummary: '광주광역시', jangseongOk: false },
+    { id: 'd', name: '전국 제한 토목공사', agency: '전라남도 영암군', region: '전남광주',
+      regionOk: true, regionSummary: '전국', jangseongOk: true },
+    { id: 'e', name: '장성군 삼계면 농로 정비공사', agency: '장성군', region: '전라남도 장성군',
+      regionOk: true, regionSummary: '전남광주통합특별시 장성군', jangseongOk: true }
+  ];
+  assert.deepEqual(CORE.filterNotices(list, { region: 'eligible' }).map((n) => n.id), ['a', 'd', 'e']);
+  // 광주·전남 전체는 신안군 단독 제한 공고도 포함한다
+  assert.deepEqual(CORE.filterNotices(list, { region: 'gjjn' }).map((n) => n.id), ['a', 'b', 'c', 'd', 'e']);
+});
+
+check('v1.0.10: 지역제한 정보가 없는 공고는 지역·발주처로 판단 — 타 시·군 발주는 제외, 장성·전남 도 전체는 통과', () => {
+  const list = [
+    { id: 'shinan', name: '신안군 농로 정비공사', agency: '전라남도 신안군', region: '전남광주' },
+    { id: 'yeongam', name: '영암군 배수로 보수공사', agency: '영암군', region: '전라남도 영암군' },
+    { id: 'gwangju', name: '광주 보행환경 개선공사', agency: '광주광역시 서구청', region: '광주광역시' },
+    { id: 'jangseong', name: '장성군 삼계면 농로 정비공사', agency: '전남광주통합특별시 장성군', region: '전남광주' },
+    { id: 'jeonnam', name: '전남 도로 보수공사', agency: '전라남도', region: '전남광주' },
+    { id: 'natl', name: '국도 보수공사', agency: '국토교통부 익산지방국토관리청 순천국토관리사무소', region: '전남광주' }
+  ];
+  assert.deepEqual(CORE.filterNotices(list, { region: 'eligible' }).map((n) => n.id), ['jangseong', 'jeonnam', 'natl']);
+  // 기존 광주·전남 필터는 그대로 동작
+  assert.deepEqual(CORE.filterNotices(list, { region: 'gjjn' }).map((n) => n.id),
+    ['shinan', 'yeongam', 'gwangju', 'jangseong', 'jeonnam', 'natl']);
+  // mapApiNotice 가 jangseongOk 를 보존한다
+  const m = CORE.mapApiNotice({ bidNtceNo: 'R1', bidNtceNm: '테스트', jangseongOk: false });
+  assert.equal(m.jangseongOk, false);
+  assert.equal(CORE.mapApiNotice({ bidNtceNo: 'R1', bidNtceNm: '테스트' }).jangseongOk, null);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (typeof process !== 'undefined') process.exitCode = failed ? 1 : 0;
