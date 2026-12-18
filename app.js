@@ -7,7 +7,7 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.7';
+  const APP_VERSION = '1.0.8';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -29,6 +29,8 @@
   let toastTimer = null;
   let importBatch = [];
   let busy = false;
+  let agencyStats = null;   // v1.0.8: 장성군 사정률 분석 결과
+  let agencyBusy = false;
 
   /* ---------------------------------------------------------
      저장소
@@ -267,6 +269,7 @@
       (elig ? '<p class="notice-elig ' + elig.cls + '">' + esc(elig.text) + '</p>' : '') +
       '<div class="notice-actions">' +
         '<button class="btn btn-primary btn-sm" type="button" data-act="calc">계산기로</button>' +
+        '<button class="btn btn-sm btn-rec" type="button" data-act="reccalc" title="장성군 최근 사정률 분석값으로 추정 예정가격·투찰 예정 금액을 산출">📊 추천 사정률로 산출</button>' +
         apiBtns +
         '<div class="status-seg">' + seg + '</div>' +
       '</div>' +
@@ -558,6 +561,7 @@
       floorRate: Number(db.settings.floorRate) || 87.745,
       rate: Number(db.settings.rate) || 100,
       rounding: db.settings.rounding || 'round',
+      rateSource: '',
       sourceId: ''
     };
   }
@@ -592,7 +596,21 @@
     $('#calcBaseText').textContent = c.base ? CORE.koreanAmount(c.base) : '';
     $('#calcAText').textContent = c.aValue ? CORE.koreanAmount(c.aValue) : '';
     markChips();
+    syncCalcRateNote();
     $('#calcSourceBadge').hidden = !c.sourceId;
+  }
+
+  function syncCalcRateNote() {
+    const el = $('#calcRateNote');
+    if (!el) return;
+    const c = ensureCalc();
+    if (c.rateSource === 'agency') {
+      el.textContent = '📊 장성군 최근 ' + AGENCY_DAYS + '일 분석 추천 사정률(' + fmtRate(c.rate) + '%) 적용 중 — 사정률을 직접 바꾸면 일반 계산으로 돌아갑니다.';
+      el.className = 'field-note is-agency';
+    } else {
+      el.textContent = '실제 사정률은 복수예비가격 추첨으로 정해집니다(통상 기초금액 대비 97~103%).';
+      el.className = 'field-note';
+    }
   }
 
   function markChips() {
@@ -628,12 +646,45 @@
     if (!partial || !partial.includes('floorRate')) $('#calcFloor').value = c.floorRate;
     $('#calcRounding').value = c.rounding;
     markChips();
+    syncCalcRateNote();
     $('#calcSourceBadge').hidden = !c.sourceId;
+  }
+
+  function recScenariosHtml(rec) {
+    const rows = (rec.scenarios || []).map((s) => {
+      const diff = Number(s.diffFromRecommended) || 0;
+      const diffText = diff === 0 ? '—' : (diff > 0 ? '+' : '−') + CORE.formatNumber(Math.abs(diff));
+      return '<tr class="' + (s.key === 'recommended' ? 'is-current' : '') + '">' +
+        '<td>' + esc(s.label) + ' <small>' + (s.delta > 0 ? '+' : '') + Number(s.delta).toFixed(1) + '%p</small></td>' +
+        '<td>' + Number(s.rate).toFixed(3) + '%</td>' +
+        '<td>' + esc(CORE.formatNumber(s.bidAmount)) + '</td>' +
+        '<td>' + esc(diffText) + '</td>' +
+      '</tr>';
+    }).join('');
+    return '<div class="rec-scenarios">' +
+      '<div class="rec-title">예상 사정률 ±' + rec.delta + '%p 시나리오 <small>(' + Number(rec.rangeLow).toFixed(3) + ' ~ ' + Number(rec.rangeHigh).toFixed(3) + '%)</small></div>' +
+      '<div class="table-wrap"><table class="data-table rec-table">' +
+        '<thead><tr><th>시나리오</th><th>사정률</th><th>투찰 예정 금액</th><th>추천 대미</th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div>' +
+      '<div class="result-note" style="margin-top:6px">보수 = 사정률 +0.3%p(낙찰하한 미달 위험을 줄임) · 공격 = 사정률 -0.3%p(낮은 금액으로 승부)</div>' +
+    '</div>';
   }
 
   function renderCalcResult() {
     const c = ensureCalc();
     const r = CORE.calcBid({ base: c.base, rate: c.rate, floorRate: c.floorRate, aValue: c.aValue, rounding: c.rounding });
+    const rec = c.rateSource === 'agency'
+      ? CORE.calcRecommendedBid({ bssamt: c.base, aValue: c.aValue, lwltRate: c.floorRate, targetAssessmentRate: c.rate })
+      : null;
+    const useRec = !!(rec && rec.ok);
+    const view = useRec
+      ? {
+          base: r.base, rate: r.rate, floorRate: r.floorRate, aValue: r.aValue, rounding: r.rounding,
+          estimate: rec.estimatedPlnprc, amount: rec.bidAmount, bidRatio: rec.bidRatio,
+          floorAmount: r.floorAmount, aApplied: r.aValue > 0
+        }
+      : r;
     const box = $('#calcResult');
     if (!r.base) {
       box.innerHTML =
@@ -646,26 +697,39 @@
     }
 
     box.innerHTML =
-      '<div class="result-label">투찰금액</div>' +
-      '<div class="result-amount">' + esc(CORE.formatNumber(r.amount)) + '</div>' +
-      '<div class="result-korean">' + esc(CORE.koreanAmount(r.amount)) + '</div>' +
+      '<div class="result-label">' + (useRec ? '추천 투찰 예정 금액' : '투찰금액') + '</div>' +
+      '<div class="result-amount">' + esc(CORE.formatNumber(view.amount)) + '</div>' +
+      '<div class="result-korean">' + esc(CORE.koreanAmount(view.amount)) + '</div>' +
       '<div class="result-grid">' +
-        '<div><div class="k">예정가격</div><div class="v">' + esc(CORE.formatNumber(r.estimate)) + '<small>' + esc(CORE.koreanAmount(r.estimate)) + '</small></div></div>' +
-        '<div><div class="k">기초금액 대비 투찰률</div><div class="v">' + r.bidRatio.toFixed(3) + '%<small>낙찰하한율 ' + esc(String(r.floorRate)) + '%</small></div></div>' +
-        '<div><div class="k">기초금액</div><div class="v">' + esc(CORE.formatNumber(r.base)) + '</div></div>' +
-        '<div><div class="k">' + (r.aApplied ? 'A값 반영' : 'A값') + '</div><div class="v">' + esc(CORE.formatNumber(r.aValue)) + '<small>' + (r.aApplied ? 'A값 포함 계산' : 'A값 없음') + '</small></div></div>' +
+        '<div><div class="k">' + (useRec ? '추정 예정가격' : '예정가격') + '</div><div class="v">' + esc(CORE.formatNumber(view.estimate)) + '<small>' + esc(CORE.koreanAmount(view.estimate)) + '</small></div></div>' +
+        '<div><div class="k">기초금액 대비 투찰률</div><div class="v">' + view.bidRatio.toFixed(3) + '%<small>낙찰하한율 ' + esc(String(view.floorRate)) + '%' + (useRec ? ' · 올림' : '') + '</small></div></div>' +
+        '<div><div class="k">기초금액</div><div class="v">' + esc(CORE.formatNumber(view.base)) + '</div></div>' +
+        '<div><div class="k">' + (view.aApplied ? 'A값 반영' : 'A값') + '</div><div class="v">' + esc(CORE.formatNumber(view.aValue)) + '<small>' + (view.aApplied ? 'A값 포함 계산' : 'A값 없음') + '</small></div></div>' +
       '</div>' +
+      (useRec ? '<div class="rec-note">📊 장성군 추천 사정률 ' + Number(view.rate).toFixed(3) + '% 적용 · 추정 예정가격 = round(기초금액 × 사정률) · 투찰 예정 금액 = ceil((예정가격 − A값) × 낙찰하한율 + A값)</div>' : '') +
       '<div class="result-actions">' +
         '<button class="btn btn-primary" type="button" id="btnCopy">숫자만 복사</button>' +
         '<button class="btn" type="button" id="btnSaveHistory">이력에 저장</button>' +
       '</div>' +
-      (r.aApplied ? '<div class="result-note">A값을 반영했습니다. A값 미반영 낙찰하한가 ' + esc(CORE.formatNumber(r.floorAmount)) + '원</div>' : '') +
-      '<div class="result-note">' + (r.rounding === 'round' ? '원단위 반올림' : r.rounding === 'floor' ? '원단위 절사(버림)' : '원단위 올림') + ' · 실제 투찰 전 공고문의 낙찰하한율·A값을 확인하세요.</div>';
+      (view.aApplied ? '<div class="result-note">A값을 반영했습니다. A값 미반영 낙찰하한가 ' + esc(CORE.formatNumber(view.floorAmount)) + '원</div>' : '') +
+      (useRec ? recScenariosHtml(rec) : '') +
+      '<div class="result-note">' + (useRec ? '추천 공식(올림)' : (view.rounding === 'round' ? '원단위 반올림' : view.rounding === 'floor' ? '원단위 절사(버림)' : '원단위 올림')) + ' · 실제 투찰 전 공고문의 낙찰하한율·A값을 확인하세요.</div>';
 
-    $('#btnCopy').addEventListener('click', () => copyText(String(r.amount), '투찰금액 ' + CORE.formatNumber(r.amount) + '원을 복사했습니다.'));
-    $('#btnSaveHistory').addEventListener('click', () => saveHistoryFromCalc(r));
+    $('#btnCopy').addEventListener('click', () => copyText(String(view.amount), '투찰금액 ' + CORE.formatNumber(view.amount) + '원을 복사했습니다.'));
+    $('#btnSaveHistory').addEventListener('click', () => saveHistoryFromCalc(view));
 
-    const rows = CORE.rateTable({ base: c.base, rate: c.rate, floorRate: c.floorRate, aValue: c.aValue, rounding: c.rounding });
+    let rows;
+    if (useRec) {
+      rows = [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3].map((d) => {
+        const b = CORE.calcRecommendedBid({
+          bssamt: c.base, aValue: c.aValue, lwltRate: c.floorRate,
+          targetAssessmentRate: CORE.round3(Number(c.rate) + d)
+        });
+        return { rate: CORE.round3(Number(c.rate) + d), amount: b.bidAmount, bidRatio: b.bidRatio, current: Math.abs(d) < 1e-9 };
+      });
+    } else {
+      rows = CORE.rateTable({ base: c.base, rate: c.rate, floorRate: c.floorRate, aValue: c.aValue, rounding: c.rounding });
+    }
     $('#calcTable').innerHTML =
       '<thead><tr><th>사정률</th><th>투찰금액</th><th>투찰률</th></tr></thead><tbody>' +
       rows.map((row) =>
@@ -740,11 +804,223 @@
       deadline: notice.deadline || '',
       base: notice.price || 0,
       aValue: notice.aValue || 0,
+      rateSource: '',
       sourceId: notice.id
     });
     renderCalcInputs();
     switchTab('calc');
     toast('계산기로 보냈습니다. 사정률을 조정해 보세요.');
+  }
+
+  /* ---------------------------------------------------------
+     장성군 사정률 분석 (v1.0.8)
+     --------------------------------------------------------- */
+  const AGENCY_NAME = '장성군';
+  const AGENCY_DAYS = 28;
+
+  function fmtRate(v, digits) {
+    if (v === null || v === undefined || !isFinite(v)) return '—';
+    return Number(v).toFixed(digits === undefined ? 3 : digits);
+  }
+
+  function agencyResultHtml(stats) {
+    if (!stats || !stats.analysis) return '';
+    const a = stats.analysis;
+    const pct = (v) => (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toFixed(3) + '%';
+    const days = stats.days || AGENCY_DAYS;
+    const meta = [];
+    meta.push('최근 ' + days + '일');
+    meta.push('낙찰 ' + (stats.listCount || 0) + '건 중 사정률 확인 ' + a.count + '건' + (a.excluded ? ' · 제외 ' + a.excluded + '건' : ''));
+    if (stats.fetchedAt) {
+      const d = new Date(stats.fetchedAt);
+      const stamp = String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' +
+        String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      meta.push(stamp + ' 조회' + (stats.cached ? ' · 12시간 캐시' : ''));
+    }
+    if (stats.aborted) meta.push('⚠️ ' + (stats.abortReason || '호출 한도로 일부 중단'));
+
+    if (!a.count) {
+      return '<div class="agency-result-inner">' +
+        '<p class="agency-empty">최근 ' + days + '일 장성군 공사 낙찰·예비가격 표본을 찾지 못했습니다.' +
+          (stats.aborted ? ' (' + esc(stats.abortReason || '호출 한도로 중단') + ')' : '') + '</p>' +
+        '<p class="agency-meta">' + meta.join(' · ') + '</p>' +
+      '</div>';
+    }
+
+    const recentRows = (a.recent || []).map((r) =>
+      '<tr>' +
+        '<td class="agency-name" title="' + esc(r.name) + '">' + esc(r.name) + '</td>' +
+        '<td>' + esc(shortDate(r.openDate)) + '</td>' +
+        '<td>' + esc(CORE.formatNumber(r.bssamt)) + '</td>' +
+        '<td>' + esc(CORE.formatNumber(r.plnprc)) + '</td>' +
+        '<td class="is-strong">' + fmtRate(r.assessmentRate) + '%</td>' +
+        '<td>' + (r.awardRate !== null && r.awardRate !== undefined ? fmtRate(r.awardRate, 2) + '%' : '—') + '</td>' +
+        '<td>' + (r.prtcptCnum !== null && r.prtcptCnum !== undefined ? esc(String(r.prtcptCnum)) : '—') + '</td>' +
+      '</tr>').join('');
+
+    return '<div class="agency-result-inner">' +
+      '<div class="agency-apply-row">' +
+        '<div class="agency-rec">' +
+          '<div class="k">추천 사정률 (예정가격 ÷ 기초금액)</div>' +
+          '<div class="v" id="agencyRecRate">' + fmtRate(a.recommendedRate) + '<small>%</small></div>' +
+          '<div class="sub">사정률 평균 <b>' + pct(a.mean) + '</b> · 중앙값 <b>' + pct(a.median) + '</b> · 표준편차 <b>' + fmtRate(a.stddev) + '%p</b></div>' +
+        '</div>' +
+        '<button class="btn btn-sm btn-primary" type="button" data-agency-act="apply">계산기에 추천 사정률 적용</button>' +
+      '</div>' +
+      '<div class="agency-grid">' +
+        '<div><span class="k">사정률 범위</span><b>' + fmtRate(a.min) + ' ~ ' + fmtRate(a.max) + '%</b></div>' +
+        '<div><span class="k">평균 낙찰률 <em>예정가격 대비</em></span><b>' + pct(a.awardRateMean) + '</b></div>' +
+        '<div><span class="k">낙찰률 중앙값</span><b>' + pct(a.awardRateMedian) + '</b></div>' +
+        '<div><span class="k">낙찰금액 ÷ 기초금액 평균</span><b>' + pct(a.awardRateBaseMean) + '</b></div>' +
+      '</div>' +
+      '<div class="table-wrap"><table class="data-table agency-table">' +
+        '<thead><tr><th>공고명</th><th>개찰일</th><th>기초금액</th><th>예정가격</th><th>사정률</th><th>낙찰률</th><th>참여</th></tr></thead>' +
+        '<tbody>' + recentRows + '</tbody>' +
+      '</table></div>' +
+      '<p class="agency-meta">' + meta.join(' · ') + '</p>' +
+      '<p class="hint">사정률 = 예정가격(plnprc) ÷ 기초금액(bssamt) × 100 · 낙찰률 = 낙찰금액 ÷ 예정가격(sucsfbidRate). 95~105% 밖의 이상값은 제외했습니다.</p>' +
+    '</div>';
+  }
+
+  function renderAgencyStats() {
+    const html = agencyStats ? agencyResultHtml(agencyStats) : '';
+    ['#agencyStatsResult', '#calcAgencyStatsResult'].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      el.innerHTML = html;
+      el.hidden = !html;
+    });
+    const rate = agencyStats && agencyStats.analysis && agencyStats.analysis.count > 0 ? agencyStats.analysis.recommendedRate : null;
+    ['#agencyBadge', '#calcAgencyBadge'].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      if (agencyBusy) { el.textContent = '분석 중…'; el.className = 'pill pill-muted'; }
+      else if (rate !== null && rate !== undefined) { el.textContent = '추천 ' + fmtRate(rate) + '%'; el.className = 'pill pill-accent'; }
+      else if (agencyStats) { el.textContent = '표본 없음'; el.className = 'pill pill-muted'; }
+      else { el.textContent = '미분석'; el.className = 'pill pill-muted'; }
+    });
+  }
+
+  async function runAgencyStats(force) {
+    if (agencyBusy) return null;
+    const key = getApiKey();
+    if (!key) {
+      toast('ServiceKey를 먼저 저장해 주세요. 설정 → 나라장터 API');
+      const input = $('#apiKeyInput');
+      if (input) input.focus();
+      return null;
+    }
+    agencyBusy = true;
+    renderAgencyStats();
+    const st = $('#agencyStatus');
+    if (st) { st.textContent = '장성군 낙찰현황을 불러오는 중…'; st.className = 'hint'; }
+    const btns = ['#btnAgencyStats', '#btnCalcAgencyStats', '#btnAgencyStatsRefresh'];
+    btns.forEach((s) => { const b = $(s); if (b) b.disabled = true; });
+    try {
+      const res = await API.fetchAgencyAssessmentStats(key, AGENCY_NAME, {
+        days: AGENCY_DAYS,
+        proxy: getProxy(),
+        force: !!force,
+        onProgress: (p) => {
+          const el = $('#agencyStatus');
+          if (!el) return;
+          if (p.phase === 'list') el.textContent = '장성군 낙찰현황 조회 중… ' + p.index + ' / ' + p.total + '구간';
+          else if (p.phase === 'detail') el.textContent = '예비가격상세(예정가격·기초금액) 조회 중… ' + p.done + ' / ' + p.total + '건';
+        }
+      });
+      agencyStats = res;
+      renderAgencyStats();
+      const a = res.analysis || {};
+      if (st) {
+        if (a.count > 0) {
+          st.textContent = '분석 완료 · 장성군 최근 ' + AGENCY_DAYS + '일 사정률 확인 ' + a.count + '건 (낙찰 ' + (res.listCount || 0) + '건 중)' +
+            (res.aborted ? ' · ⚠️ ' + (res.abortReason || '일부 중단') : '') + (res.cached ? ' · 12시간 캐시' : '');
+          st.className = 'hint ok';
+        } else {
+          st.textContent = res.aborted
+            ? '⚠️ ' + (res.abortReason || '호출 한도로 조회를 중단했습니다.')
+            : '최근 ' + AGENCY_DAYS + '일 장성군 공사 사정률 표본을 찾지 못했습니다. (낙찰 ' + (res.listCount || 0) + '건)';
+          st.className = 'hint' + (res.aborted ? ' error' : '');
+        }
+      }
+      toast(a.count > 0
+        ? '장성군 추천 사정률 ' + fmtRate(a.recommendedRate) + '% (표본 ' + a.count + '건)'
+        : '장성군 사정률 분석: 표본을 찾지 못했습니다.', 3200);
+      return res;
+    } catch (e) {
+      console.error(e);
+      if (st) { st.textContent = (e && e.message) || '장성군 사정률 분석에 실패했습니다.'; st.className = 'hint error'; }
+      toast((e && e.message) || '장성군 사정률 분석에 실패했습니다.', 4200);
+      return null;
+    } finally {
+      agencyBusy = false;
+      btns.forEach((s) => { const b = $(s); if (b) b.disabled = false; });
+      renderAgencyStats();
+      apiReady();
+    }
+  }
+
+  function currentRecommendedRate() {
+    if (agencyStats && agencyStats.analysis && agencyStats.analysis.count > 0 &&
+        agencyStats.analysis.recommendedRate !== null && agencyStats.analysis.recommendedRate !== undefined) {
+      return agencyStats.analysis.recommendedRate;
+    }
+    return null;
+  }
+
+  async function applyAgencyRateToCalc(opts) {
+    let rate = currentRecommendedRate();
+    if (rate === null) {
+      if (agencyBusy) return false;
+      if (!getApiKey()) {
+        toast('ServiceKey를 저장한 뒤 📊 장성군 사정률 분석을 실행해 주세요.');
+        return false;
+      }
+      const res = await runAgencyStats(false);
+      rate = res && res.analysis && res.analysis.count > 0 ? res.analysis.recommendedRate : null;
+      if (rate === null) return false;
+    }
+    setCalc({ rate: rate, rateSource: 'agency' });
+    renderCalcInputs();
+    renderCalcResult();
+    if (!opts || opts.silent !== true) {
+      toast('장성군 추천 사정률 ' + fmtRate(rate) + '%를 적용했습니다. (낙찰하한율 ' + ensureCalc().floorRate + '%)', 3000);
+    }
+    return true;
+  }
+
+  async function sendNoticeToCalcRecommended(notice) {
+    let rate = currentRecommendedRate();
+    if (rate === null) {
+      if (agencyBusy) return;
+      if (!getApiKey()) {
+        toast('ServiceKey를 저장한 뒤 📊 장성군 사정률 분석을 실행해 주세요.');
+        return;
+      }
+      const res = await runAgencyStats(false);
+      rate = res && res.analysis && res.analysis.count > 0 ? res.analysis.recommendedRate : null;
+      if (rate === null) {
+        toast('장성군 사정률 분석 표본이 없어 추천 사정률을 적용하지 못했습니다.', 3600);
+        return;
+      }
+    }
+    const c = ensureCalc();
+    setCalc({
+      name: notice.name || '',
+      no: notice.no || '',
+      agency: notice.agency || '',
+      deadline: notice.deadline || '',
+      base: notice.price || 0,
+      aValue: notice.aValue || 0,
+      floorRate: c.floorRate || db.settings.floorRate || 87.745,
+      rate: rate,
+      rateSource: 'agency',
+      sourceId: notice.id
+    });
+    renderCalcInputs();
+    switchTab('calc');
+    renderCalcResult();
+    toast('장성군 추천 사정률 ' + fmtRate(rate) + '%로 산출했습니다.', 3200);
   }
 
   /* ---------------------------------------------------------
@@ -1094,7 +1370,7 @@
         setCalc({
           name: notice.name, no: notice.no, agency: notice.agency,
           deadline: notice.deadline, base: notice.price || 0, aValue: notice.aValue || 0,
-          rate: Math.round(r.derivedRate * 1000) / 1000, sourceId: notice.id
+          rate: Math.round(r.derivedRate * 1000) / 1000, rateSource: '', sourceId: notice.id
         });
         renderCalcInputs();
         closeModal();
@@ -1288,6 +1564,7 @@
       const notice = card ? findNotice(card.dataset.id) : null;
 
       if (act === 'calc' && notice) sendNoticeToCalc(notice);
+      if (act === 'reccalc' && notice) sendNoticeToCalcRecommended(notice);
       if (act === 'status' && notice) {
         notice.status = btn.dataset.status;
         save();
@@ -1388,6 +1665,27 @@
     });
     $('#apiFetch').addEventListener('click', fetchApiNotices);
 
+    // 장성군 사정률 분석 (v1.0.8)
+    ['#btnAgencyStats', '#btnCalcAgencyStats'].forEach((sel) => {
+      const b = $(sel);
+      if (b) b.addEventListener('click', () => runAgencyStats(false));
+    });
+    $('#btnAgencyStatsRefresh').addEventListener('click', () => runAgencyStats(true));
+    $('#btnApplyAgencyRate').addEventListener('click', async () => {
+      const ok = await applyAgencyRateToCalc();
+      if (ok) renderCalcResult();
+    });
+    ['#agencyStatsResult', '#calcAgencyStatsResult'].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      el.addEventListener('click', async (ev) => {
+        const btn = ev.target.closest('[data-agency-act="apply"]');
+        if (!btn) return;
+        const ok = await applyAgencyRateToCalc();
+        if (ok && $('#panel-calc').hidden) switchTab('calc');
+      });
+    });
+
     // 계산기 입력
     const c = () => ensureCalc();
     $('#calcName').addEventListener('input', (e) => setCalc({ name: e.target.value }, { partial: ['name'] }));
@@ -1435,18 +1733,18 @@
       const v = Number(e.target.value);
       if (isFinite(v)) {
         rateRange.value = String(Math.min(110, Math.max(90, v)));
-        setCalc({ rate: v }, { partial: ['rate'] });
+        setCalc({ rate: v, rateSource: '' }, { partial: ['rate'] });
       }
     });
     rateRange.addEventListener('input', (e) => {
       const v = Number(e.target.value);
       rateEl.value = v.toFixed(3);
-      setCalc({ rate: v }, { partial: ['rate'] });
+      setCalc({ rate: v, rateSource: '' }, { partial: ['rate'] });
     });
     $('#calcRateChips').addEventListener('click', (e) => {
       const btn = e.target.closest('.chip');
       if (!btn) return;
-      setCalc({ rate: Number(btn.dataset.rate) });
+      setCalc({ rate: Number(btn.dataset.rate), rateSource: '' });
     });
     $('#calcRounding').addEventListener('change', (e) => setCalc({ rounding: e.target.value }));
 
@@ -1493,7 +1791,7 @@
         setCalc({
           name: target.name, no: target.no, agency: target.agency,
           deadline: target.deadline, base: target.base, aValue: target.aValue,
-          floorRate: target.floorRate, rate: target.rate
+          floorRate: target.floorRate, rate: target.rate, rateSource: ''
         });
         renderCalcInputs();
         switchTab('calc');
@@ -1572,6 +1870,7 @@
     renderCalcInputs();
     renderCalcResult();
     renderSettings();
+    renderAgencyStats();
     apiReady();
   }
 
@@ -1579,6 +1878,12 @@
     db = loadDb();
     filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'all', amount: 'all', status: 'all', q: '' };
     ensureCalc();
+    try {
+      const hit = API.readAgencyStats(AGENCY_NAME, AGENCY_DAYS);
+      if (hit && hit.payload) {
+        agencyStats = Object.assign({}, hit.payload, { cached: hit.fresh });
+      }
+    } catch (e) { /* 캐시 없음/손상은 무시 */ }
     bindEvents();
     renderAll();
     const tab = (db.ui && db.ui.tab) || 'notices';

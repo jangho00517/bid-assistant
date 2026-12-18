@@ -819,11 +819,334 @@
     };
   }
 
+  /* ---------------------------------------------------------
+     발주처(장성군) 사정률 · 낙찰률 분석 (v1.0.8)
+     - getScsbidListSttusCnstwkPPSSrch : 낙찰현황 공사(검색조건)
+         inqryDiv=2(개찰일시), inqryBgnDt/EndDt(7일 이내), dminsttNm=장성군
+         → bidNtceNo, bidNtceNm, dminsttNm, sucsfbidAmt, sucsfbidRate, rlOpengDt, prtcptCnum
+     - getOpengResultListInfoCnstwkPreparPcDetail : 예비가격상세
+         inqryDiv=2(입찰공고번호), bidNtceNo → plnprc(예정가격), bssamt(기초금액), bsisPlnprc
+         사정률 = plnprc / bssamt × 100
+     - 2026-11-10 정책(1회 조회기간 최대 7일)에 따라 최근 28일을 7일씩 4구간으로 나눠 조회.
+     - 결과는 12시간 localStorage 캐시(bidassistant.agencyStats.v1).
+     --------------------------------------------------------- */
+  const OP_SCSBID_CNSTWK_SEARCH = 'getScsbidListSttusCnstwkPPSSrch';
+  const OP_PREPAR_PC_CNSTWK = 'getOpengResultListInfoCnstwkPreparPcDetail';
+  const AGENCY_STATS_CACHE_KEY = 'bidassistant.agencyStats.v1';
+  const AGENCY_STATS_TTL = 12 * 3600 * 1000;
+  const AGENCY_CHUNK_DAYS = 7;
+  const AGENCY_MAX_DAYS = 28;
+  const AGENCY_MAX_DETAILS = 40;
+  const AGENCY_DETAIL_CONCURRENCY = 3;
+  const AGENCY_LIST_ROWS = 500;
+  const AGENCY_LIST_MAX_PAGES = 3;
+
+  function readAgencyStatsCache() {
+    try {
+      const raw = localStorage.getItem(AGENCY_STATS_CACHE_KEY);
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function writeAgencyStatsCache(map) {
+    try {
+      const out = {};
+      Object.keys(map || {}).forEach((k) => {
+        const v = map[k];
+        if (!v || !v.at || !v.payload) return;
+        out[k] = v;
+      });
+      localStorage.setItem(AGENCY_STATS_CACHE_KEY, JSON.stringify(out));
+    } catch (e) { /* 저장 공간 부족 등은 무시 */ }
+  }
+
+  function clearAgencyStatsCache() {
+    try { localStorage.removeItem(AGENCY_STATS_CACHE_KEY); } catch (e) { /* ignore */ }
+  }
+
+  function agencyStatsCacheKey(agencyName, days) {
+    return String(agencyName || '장성군').trim() + '|' + String(days || AGENCY_MAX_DAYS);
+  }
+
+  /** 저장된 발주처 분석 캐시 읽기 (만료돼도 있으면 fresh:false 로 돌려준다) */
+  function readAgencyStats(agencyName, days) {
+    const agency = String(agencyName || '장성군').trim() || '장성군';
+    const d = Number(days) || AGENCY_MAX_DAYS;
+    const map = readAgencyStatsCache();
+    const hit = map[agencyStatsCacheKey(agency, d)];
+    if (!hit || !hit.at || !hit.payload) return null;
+    return {
+      at: hit.at,
+      fresh: (Date.now() - hit.at) < AGENCY_STATS_TTL,
+      payload: hit.payload
+    };
+  }
+
+  function agencyNameMatches(dminsttNm, agencyName) {
+    const a = String(dminsttNm || '').replace(/\s+/g, '');
+    const b = String(agencyName || '').replace(/\s+/g, '');
+    if (!b) return true;
+    if (a.indexOf(b) >= 0) return true;
+    const short = b.replace(/(특별시|광역시|특별자치시|도)$/, '');
+    return short !== b && short.length >= 2 && a.indexOf(short) >= 0;
+  }
+
+  function agencyRecordKey(it) {
+    const o = it || {};
+    const no = String(CORE.pick(o, ['bidNtceNo', 'noticeNo']) || '').trim();
+    const ord = String(CORE.pick(o, ['bidNtceOrd', 'ord']) || '').trim().padStart(3, '0');
+    const clsfc = String(CORE.pick(o, ['bidClsfcNo']) || '').trim();
+    const rbid = String(CORE.pick(o, ['rbidNo', 'rbidNtceNo']) || '').trim();
+    return [no, ord, clsfc, rbid].join('|');
+  }
+
+  function isFatalAgencyError(e) {
+    const c = e && e.code ? String(e.code) : '';
+    return c === '20' || c === '22' || c === '30' || c === '31' || !!(e && e.httpStatus === 429);
+  }
+
+  function isNoDataAgencyError(e) {
+    const c = e && e.code ? String(e.code) : '';
+    return c === '03';
+  }
+
+  /** 예비가격상세 응답(복수예가 여러 행) → 예정가격·기초금액 추출 */
+  function extractPreparPrice(items) {
+    const out = { plnprc: null, bssamt: null, bsisPlnprc: null, rowCount: 0 };
+    (items || []).forEach((it) => {
+      out.rowCount += 1;
+      if (out.plnprc === null) {
+        const v = CORE.pickNumber(it, ['plnprc', 'plnPrc', 'planPrice']);
+        if (v !== null && v > 0) out.plnprc = v;
+      }
+      if (out.bssamt === null) {
+        const v = CORE.pickNumber(it, ['bssamt', 'bssAmt', 'baseAmount']);
+        if (v !== null && v > 0) out.bssamt = v;
+      }
+      if (out.bsisPlnprc === null) {
+        const v = CORE.pickNumber(it, ['bsisPlnprc', 'basePlanPrice']);
+        if (v !== null && v > 0) out.bsisPlnprc = v;
+      }
+    });
+    return out;
+  }
+
+  async function fetchPreparPrice(ctx, no) {
+    const res = await request('award', OP_PREPAR_PC_CNSTWK, {
+      pageNo: 1,
+      numOfRows: 30,
+      inqryDiv: 2,
+      bidNtceNo: no
+    }, ctx);
+    return extractPreparPrice(res.items || []);
+  }
+
+  /**
+   * fetchAgencyAssessmentStats(serviceKey, agencyName = '장성군', { days = 28, ... })
+   *  최근 28일(7일×4구간) 장성군 낙찰현황을 조회해 최근 건마다 예비가격상세(plnprc/bssamt)를 붙이고
+   *  사정률(예정가격/기초금액) 통계와 추천 사정률(analyzeAgencyRates)을 돌려준다.
+   *  options: { days=28, proxy, force, maxDetails=40, concurrency=3, now, cache=true, onProgress }
+   *  - 12시간 캐시(bidassistant.agencyStats.v1) — force:true 면 새로 조회
+   *  - 코드 22/30/31/20 · HTTP 429 를 만나면 남은 호출을 중단하고 모은 것만으로 부분 결과(aborted:true)를 반환
+   */
+  async function fetchAgencyAssessmentStats(serviceKey, agencyName, options) {
+    let agencyArg = agencyName;
+    let opts = options || {};
+    if (agencyArg && typeof agencyArg === 'object') {
+      opts = agencyArg;
+      agencyArg = '장성군';
+    }
+    const agency = String(agencyArg || '').trim() || '장성군';
+    const days = Math.min(AGENCY_MAX_DAYS, Math.max(1, Math.floor(Number(opts.days) || AGENCY_MAX_DAYS)));
+    const maxDetailsRaw = opts.maxDetails === undefined ? AGENCY_MAX_DETAILS : Number(opts.maxDetails);
+    const maxDetails = Math.min(80, Math.max(0, isFinite(maxDetailsRaw) ? Math.floor(maxDetailsRaw) : AGENCY_MAX_DETAILS));
+    const concurrency = Math.min(6, Math.max(1, Number(opts.concurrency) || AGENCY_DETAIL_CONCURRENCY));
+    const nowMs = opts.now ? new Date(opts.now).getTime() : Date.now();
+    const now = new Date(isFinite(nowMs) ? nowMs : Date.now());
+
+    if (!opts.force) {
+      const hit = readAgencyStats(agency, days);
+      if (hit && hit.fresh) {
+        return Object.assign({}, hit.payload, { cached: true, fetchedAt: hit.at });
+      }
+    }
+    if (!serviceKey) {
+      throw new Error('ServiceKey가 필요합니다. 설정에서 나라장터 API 키를 먼저 저장해 주세요.');
+    }
+
+    const ctx = { key: serviceKey, proxy: opts.proxy, timeout: opts.timeout || 25000 };
+    const chunkCount = Math.max(1, Math.ceil(days / AGENCY_CHUNK_DAYS));
+    const periodStart = new Date(now.getTime() - days * 86400000);
+
+    const rawItems = [];
+    const chunks = [];
+    const errors = [];
+    let aborted = false;
+    let abortReason = '';
+
+    for (let i = 0; i < chunkCount && !aborted; i++) {
+      const end = new Date(now.getTime() - i * AGENCY_CHUNK_DAYS * 86400000);
+      let begin = new Date(now.getTime() - (i + 1) * AGENCY_CHUNK_DAYS * 86400000);
+      if (i === chunkCount - 1 || begin.getTime() < periodStart.getTime()) begin = periodStart;
+      const bgn = CORE.toApiDateTime(begin);
+      const endDt = CORE.toApiDateTime(end);
+      const meta = { bgn: bgn, end: endDt, pages: 0, items: 0, totalCount: 0, error: '' };
+      if (typeof opts.onProgress === 'function') {
+        opts.onProgress({ phase: 'list', index: i + 1, total: chunkCount, bgn: bgn, end: endDt });
+      }
+      let page = 0;
+      while (page < AGENCY_LIST_MAX_PAGES) {
+        page += 1;
+        try {
+          const res = await request('award', OP_SCSBID_CNSTWK_SEARCH, {
+            pageNo: page,
+            numOfRows: AGENCY_LIST_ROWS,
+            inqryDiv: 2, // 개찰일시 기준
+            inqryBgnDt: bgn,
+            inqryEndDt: endDt,
+            dminsttNm: agency
+          }, ctx);
+          meta.pages = page;
+          meta.totalCount = res.totalCount || meta.totalCount;
+          const items = res.items || [];
+          meta.items += items.length;
+          items.forEach((it) => rawItems.push(it));
+          if (!items.length || (meta.totalCount && meta.items >= meta.totalCount)) break;
+          await sleep(60);
+        } catch (e) {
+          if (isNoDataAgencyError(e)) break;
+          if (isFatalAgencyError(e)) {
+            aborted = true;
+            abortReason = e.message || 'API 호출 한도·인증 오류';
+            meta.error = abortReason;
+            break;
+          }
+          meta.error = e.message || '낙찰현황 조회 실패';
+          errors.push(meta.error);
+          break;
+        }
+      }
+      chunks.push(meta);
+      if (aborted && !rawItems.length) {
+        const err = new Error(abortReason || '장성군 낙찰현황을 불러오지 못했습니다.');
+        err.code = 'ABORTED';
+        throw err;
+      }
+      await sleep(80);
+    }
+
+    // 장성군(수요기관) 필터 + 중복 제거 + 최신 개찰 순 정렬
+    const seen = new Set();
+    const candidates = [];
+    rawItems.forEach((it, idx) => {
+      if (!it || typeof it !== 'object') return;
+      const dm = CORE.pick(it, ['dminsttNm', 'agency']);
+      if (!agencyNameMatches(dm, agency)) return;
+      const no = String(CORE.pick(it, ['bidNtceNo', 'noticeNo']) || '').trim();
+      const key = no ? agencyRecordKey(it) : 'noidx_' + idx;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push(it);
+    });
+    const dateVal = (it) => {
+      const p = CORE.parseDate(CORE.pick(it, ['rlOpengDt', 'opengDt', 'fnlSucsfDate', 'rgstDt', 'openDate']) || '');
+      return p ? p.sort : 0;
+    };
+    candidates.sort((a, b) => dateVal(b) - dateVal(a));
+
+    const targets = candidates.slice(0, maxDetails);
+    const records = targets.map((it) => ({ it: it, detail: null }));
+    let detailDone = 0;
+    let detailCount = 0;
+    let detailErrors = 0;
+    let nextIdx = 0;
+
+    const runDetail = async () => {
+      while (!aborted) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (idx >= targets.length) return;
+        const it = targets[idx];
+        const no = String(CORE.pick(it, ['bidNtceNo', 'noticeNo']) || '').trim();
+        try {
+          const pre = no ? await fetchPreparPrice(ctx, no) : { plnprc: null, bssamt: null, bsisPlnprc: null };
+          records[idx].detail = pre;
+          if (pre.plnprc !== null && pre.bssamt !== null) detailCount += 1;
+        } catch (e) {
+          if (isFatalAgencyError(e)) {
+            aborted = true;
+            abortReason = abortReason || e.message || 'API 호출 한도·인증 오류';
+            return;
+          }
+          if (!isNoDataAgencyError(e)) {
+            detailErrors += 1;
+            if (errors.length < 20) errors.push(e.message || '예비가격상세 조회 실패');
+          }
+        }
+        detailDone += 1;
+        if (typeof opts.onProgress === 'function') {
+          opts.onProgress({ phase: 'detail', done: detailDone, total: targets.length });
+        }
+        await sleep(50);
+      }
+    };
+    const workers = [];
+    for (let w = 0; w < Math.min(concurrency, targets.length); w++) workers.push(runDetail());
+    await Promise.all(workers);
+
+    const mergedRecords = records.map((row) => {
+      const merged = Object.assign({}, row.it);
+      const d = row.detail;
+      if (d) {
+        if (d.plnprc !== null) merged.plnprc = d.plnprc;
+        if (d.bssamt !== null) merged.bssamt = d.bssamt;
+        if (d.bsisPlnprc !== null) merged.bsisPlnprc = d.bsisPlnprc;
+      }
+      return CORE.normalizeAgencyRateRecord(merged);
+    });
+    const analysis = CORE.analyzeAgencyRates(mergedRecords, { maxRecent: 10 });
+
+    const payload = {
+      ok: true,
+      agency: agency,
+      days: days,
+      period: { from: CORE.toApiDateTime(periodStart), to: CORE.toApiDateTime(now) },
+      chunkCount: chunkCount,
+      chunks: chunks,
+      listCount: candidates.length,
+      detailTargets: targets.length,
+      detailDone: detailDone,
+      detailCount: detailCount,
+      detailErrors: detailErrors,
+      records: mergedRecords,
+      analysis: analysis,
+      aborted: aborted,
+      abortReason: abortReason,
+      errors: errors.slice(0, 10),
+      cached: false,
+      fetchedAt: Date.now()
+    };
+    if (opts.cache !== false) {
+      const map = readAgencyStatsCache();
+      map[agencyStatsCacheKey(agency, days)] = { at: Date.now(), payload: payload };
+      writeAgencyStatsCache(map);
+    }
+    return payload;
+  }
+
   root.NaraApi = {
     SERVICES,
     OP_LICENSE_LIMIT,
     OP_PRTCPS_RGN,
-    ELIG_CACHE_KEY,
+    OP_SCSBID_CNSTWK_SEARCH,
+    OP_PREPAR_PC_CNSTWK,
+    AGENCY_STATS_CACHE_KEY,
+    AGENCY_STATS_TTL,
+    AGENCY_MAX_DAYS,
+    ELIG_CACHE_KEY, 
     buildUrl,
     wrapProxy,
     cleanKey,
@@ -839,6 +1162,14 @@
     fetchBsisAmount,
     fetchAValue,
     fetchResult,
+    fetchAgencyAssessmentStats,
+    readAgencyStats,
+    readAgencyStatsCache,
+    writeAgencyStatsCache,
+    clearAgencyStatsCache,
+    agencyStatsCacheKey,
+    agencyNameMatches,
+    extractPreparPrice,
     readUsage,
     bumpUsage
   };

@@ -83,6 +83,25 @@ def run(route_js, options_js):
     )
 
 
+def run_agency(route_js, call_js):
+    """run() 과 같지만 fetchAgencyAssessmentStats 를 호출한다"""
+    ctx.eval('__reset(); __setRoute(' + route_js + '); __result = null; __error = null;')
+    ctx.eval(
+        'NaraApi.fetchAgencyAssessmentStats(' + call_js + ').then(function (r) { __result = r; })'
+        '.catch(function (e) { __error = String(e && e.message || e); });'
+    )
+    for _ in range(500):
+        raw = ctx.eval('__result === null && __error === null')
+        if not raw:
+            break
+        ctx.eval('0;')
+    return (
+        json.loads(ctx.eval('JSON.stringify(__result)')),
+        ctx.eval('__error'),
+        json.loads(ctx.eval('__callList()')),
+    )
+
+
 def body(items, total):
     payload = {
         'response': {
@@ -396,6 +415,269 @@ res15, err15, calls15 = run(route_unknown, "{key:'KEY', days:3, wantIndustry:tru
 check('미확인: 면허 정보가 없으면 soloStatus unknown', err15 is None and res15 and res15['items'][0].get('soloStatus') == 'unknown' and res15['items'][0].get('soloEligible') is None, (err15, res15 and res15['items'][0].get('soloStatus')))
 check('미확인: 참가가능지역(전국)은 반영', bool(res15) and res15['items'][0].get('regionOk') is True and res15['items'][0].get('regionSummary') == '전국', res15 and res15['items'][0].get('regionSummary'))
 check('미확인: verifyUnknown 1건으로 보고', bool(res15) and res15.get('verifyUnknown') == 1 and res15.get('verifyEligible') == 0, res15 and res15.get('verifyUnknown'))
+
+# ============================================================================
+# v1.0.8 — 발주처(장성군) 사정률·낙찰률 분석 fetchAgencyAssessmentStats
+# ============================================================================
+import re
+from datetime import datetime
+
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+AG_NOW = "'2026-12-18T20:30:00'"
+NO_DATA_JSON = '{"response":{"header":{"resultCode":"03","resultMsg":"NOPE"}}}'
+
+AW_1 = [
+    {'bidNtceNo': 'R26BK88000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 삼계면 농로 정비공사',
+     'dminsttNm': '장성군', 'sucsfbidAmt': '88100000', 'sucsfbidRate': '88.1',
+     'rlOpengDt': '2026-12-16 11:00:00', 'prtcptCnum': '12'},
+    {'bidNtceNo': 'R26BK88000002', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 황룡면 배수로 보수공사',
+     'dminsttNm': '전남광주통합특별시 장성군', 'sucsfbidAmt': '175920000', 'sucsfbidRate': '87.9',
+     'rlOpengDt': '2026-12-15 11:00:00', 'prtcptCnum': '8'},
+    {'bidNtceNo': 'R26BK99990009', 'bidNtceOrd': '000', 'bidNtceNm': '나주시 다른기관 공사',
+     'dminsttNm': '나주시', 'sucsfbidAmt': '100000000', 'sucsfbidRate': '88.0',
+     'rlOpengDt': '2026-12-16 10:00:00', 'prtcptCnum': '5'},
+]
+AW_2 = [
+    {'bidNtceNo': 'R26BK88000003', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 북이면 교량 보수공사',
+     'dminsttNm': '장성군', 'sucsfbidAmt': '132840000', 'sucsfbidRate': '88.3',
+     'rlOpengDt': '2026-12-08 11:00:00', 'prtcptCnum': '15'},
+    # 구간 경계에 걸쳐 같은 공고가 두 번 내려와도 한 번만 센다
+    {'bidNtceNo': 'R26BK88000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 삼계면 농로 정비공사',
+     'dminsttNm': '장성군', 'sucsfbidAmt': '88100000', 'sucsfbidRate': '88.1',
+     'rlOpengDt': '2026-12-16 11:00:00', 'prtcptCnum': '12'},
+]
+
+
+def prepar_rows(no, pln, bss):
+    return [{'bidNtceNo': no, 'bidNtceOrd': '000', 'bidNtceNm': '예비가격',
+             'plnprc': str(pln), 'bssamt': str(bss), 'bsisPlnprc': str(bss),
+             'totRsrvtnPrceNum': '15', 'compnoRsrvtnPrceSno': str(i), 'drwtYn': 'N'}
+            for i in range(1, 16)]
+
+
+ROUTE_AGENCY = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202612112030') return { body: %s };
+    if (bgn === '202612042030') return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK88000001') >= 0) return { body: %s };
+    if (url.indexOf('bidNtceNo=R26BK88000002') >= 0) return { body: %s };
+    if (url.indexOf('bidNtceNo=R26BK88000003') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    json.dumps(body(AW_1, 3), ensure_ascii=False),
+    json.dumps(body(AW_2, 2), ensure_ascii=False),
+    NO_DATA_JSON,
+    json.dumps(body(prepar_rows('R26BK88000001', 100100000, 100000000), 15), ensure_ascii=False),
+    json.dumps(body(prepar_rows('R26BK88000002', 200200000, 200000000), 15), ensure_ascii=False),
+    json.dumps(body(prepar_rows('R26BK88000003', 150450000, 150000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+
+
+def span_minutes(url):
+    b = re.search(r'inqryBgnDt=(\d{12})', url).group(1)
+    e = re.search(r'inqryEndDt=(\d{12})', url).group(1)
+    f = '%Y%m%d%H%M'
+    return int((datetime.strptime(e, f) - datetime.strptime(b, f)).total_seconds() // 60)
+
+
+# 20) 28일 = 7일×4구간 조회 → 장성군 필터 → 예비가격상세(plnprc/bssamt) 조인 → 분석
+res20, err20, calls20 = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
+list20 = [c for c in calls20 if 'getScsbidListSttusCnstwkPPSSrch' in c]
+det20 = [c for c in calls20 if 'getOpengResultListInfoCnstwkPreparPcDetail' in c]
+check('v1.0.8: 장성군 사정률 분석 성공', err20 is None and res20 and res20.get('ok') is True, err20)
+check('v1.0.8: 낙찰현황(PPSSrch)을 7일×4구간으로 조회', len(list20) == 4 and all('getScsbidListSttusCnstwkPPSSrch' in c for c in list20), len(list20))
+check('v1.0.8: 모든 구간 inqryDiv=2(개찰일시)·dminsttNm=장성군', all('inqryDiv=2' in c and 'dminsttNm=장성군' in c and 'as/ScsbidInfoService' in c for c in list20), list20[:1])
+spans20 = [span_minutes(c) for c in list20]
+check('v1.0.8: 각 구간은 7일(정확히 7×24h)', len(spans20) == 4 and all(s == 7 * 24 * 60 for s in spans20), spans20)
+bg20 = [re.search(r'inqryBgnDt=(\d{12})', c).group(1) for c in list20]
+ed20 = [re.search(r'inqryEndDt=(\d{12})', c).group(1) for c in list20]
+check('v1.0.8: 4구간이 최근 28일을 빈틈·겹침 없이 나눔',
+      bg20 == ['202612112030', '202612042030', '202611272030', '202611202030'] and
+      ed20 == ['202612182030', '202612112030', '202612042030', '202611272030'], (bg20, ed20))
+check('v1.0.8: 타 기관(나주시) 낙찰은 제외하고 중복 공고는 한 번만',
+      bool(res20) and res20.get('listCount') == 3 and
+      [r['noticeNo'] for r in res20['records']] == ['R26BK88000001', 'R26BK88000002', 'R26BK88000003'],
+      res20 and [r['noticeNo'] for r in res20['records']])
+check('v1.0.8: 예비가격상세는 장성군 낙찰 건마다 1회(inqryDiv=2·bidNtceNo)',
+      len(det20) == 3 and all('inqryDiv=2' in c and 'bidNtceNo=R26BK88' in c for c in det20) and
+      not any('R26BK99990009' in c for c in det20), [c[:160] for c in det20])
+a20 = res20 and res20.get('analysis')
+check('v1.0.8: 사정률 분석 count=3, mean=100.167, median=100.1, 범위 100.1~100.3, 추천=100.117',
+      bool(a20) and a20['count'] == 3 and a20['mean'] == 100.167 and a20['median'] == 100.1 and
+      a20['min'] == 100.1 and a20['max'] == 100.3 and a20['recommendedRate'] == 100.117,
+      a20 and (a20['count'], a20['mean'], a20['median'], a20['recommendedRate']))
+check('v1.0.8: 낙찰률 평균·중앙값(예정가격 대비)',
+      bool(a20) and a20['awardRateMean'] == 88.1 and a20['awardRateMedian'] == 88.1,
+      a20 and (a20['awardRateMean'], a20['awardRateMedian']))
+check('v1.0.8: 최근 개찰 내역(최신순·기초금액·예정가격·사정률·낙찰률·참여업체수)',
+      bool(a20) and [r['noticeNo'] for r in a20['recent']] == ['R26BK88000001', 'R26BK88000002', 'R26BK88000003'] and
+      a20['recent'][0]['bssamt'] == 100000000 and a20['recent'][0]['plnprc'] == 100100000 and
+      a20['recent'][0]['assessmentRate'] == 100.1 and a20['recent'][0]['awardRate'] == 88.1 and
+      a20['recent'][0]['prtcptCnum'] == 12, a20 and a20['recent'][:1])
+check('v1.0.8: detailCount=3·detailTargets=3', bool(res20) and res20.get('detailCount') == 3 and res20.get('detailTargets') == 3,
+      res20 and (res20.get('detailCount'), res20.get('detailTargets')))
+check('v1.0.8: agencyNameMatches 는 광역명칭이 붙어도 장성군을 잡는다',
+      ctx.eval("NaraApi.agencyNameMatches('전남광주통합특별시 장성군', '장성군')") is True and
+      ctx.eval("NaraApi.agencyNameMatches('장성군', '장성군')") is True and
+      ctx.eval("NaraApi.agencyNameMatches('나주시', '장성군')") is False)
+
+# 21) 12시간 캐시(bidassistant.agencyStats.v1)
+res21, err21, calls21 = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
+check('v1.0.8 캐시: 12시간 안 재호출은 API 0회 + cached:true', err21 is None and res21 and res21.get('cached') is True and len(calls21) == 0, (err21, len(calls21)))
+check('v1.0.8 캐시: 저장된 분석값 유지', bool(res21) and res21['analysis']['recommendedRate'] == 100.117, res21 and res21['analysis']['recommendedRate'])
+cache_raw = json.loads(ctx.eval("localStorage.getItem('bidassistant.agencyStats.v1')") or '{}')
+check('v1.0.8 캐시: localStorage 키 bidassistant.agencyStats.v1 / 장성군|28',
+      '장성군|28' in cache_raw and bool(cache_raw['장성군|28'].get('at')) and
+      bool(cache_raw['장성군|28'].get('payload', {}).get('analysis')), list(cache_raw.keys()))
+res21f, err21f, calls21f = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + ", force: true}")
+check('v1.0.8 캐시: force:true 는 새로 조회(cached:false)',
+      err21f is None and res21f and res21f.get('cached') is False and
+      len([c for c in calls21f if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4, (err21f, len(calls21f)))
+# 12시간이 지난 캐시는 다시 조회한다
+ctx.eval("(function(){ var m = JSON.parse(localStorage.getItem('bidassistant.agencyStats.v1')); m['장성군|28'].at = Date.now() - 13*3600*1000; localStorage.setItem('bidassistant.agencyStats.v1', JSON.stringify(m)); })()")
+res21e, err21e, calls21e = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
+check('v1.0.8 캐시: 12시간 지나면 다시 조회(cached:false)',
+      err21e is None and res21e and res21e.get('cached') is False and
+      len([c for c in calls21e if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4, (err21e, len(calls21e)))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 22) maxDetails 상한 — 최신 개찰 순으로 상한만큼만 예비가격상세 조회
+MX_AW = [
+    {'bidNtceNo': 'R26BK77000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 1', 'dminsttNm': '장성군', 'sucsfbidRate': '88', 'rlOpengDt': '2026-12-13 11:00:00', 'prtcptCnum': '4'},
+    {'bidNtceNo': 'R26BK77000002', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 2', 'dminsttNm': '장성군', 'sucsfbidRate': '88', 'rlOpengDt': '2026-12-14 11:00:00', 'prtcptCnum': '4'},
+    {'bidNtceNo': 'R26BK77000003', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 3', 'dminsttNm': '장성군', 'sucsfbidRate': '88', 'rlOpengDt': '2026-12-15 11:00:00', 'prtcptCnum': '4'},
+    {'bidNtceNo': 'R26BK77000004', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 4', 'dminsttNm': '장성군', 'sucsfbidRate': '88', 'rlOpengDt': '2026-12-16 11:00:00', 'prtcptCnum': '4'},
+    {'bidNtceNo': 'R26BK77000005', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 5', 'dminsttNm': '장성군', 'sucsfbidRate': '88', 'rlOpengDt': '2026-12-17 11:00:00', 'prtcptCnum': '4'},
+]
+ROUTE_MAXD = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202612112030') return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) return { body: %s };
+  return null;
+}
+""" % (json.dumps(body(MX_AW, 5), ensure_ascii=False), NO_DATA_JSON,
+       json.dumps(body(prepar_rows('X', 100000000, 100000000), 15), ensure_ascii=False))
+res22, err22, calls22 = run_agency(ROUTE_MAXD, "'KEY', '장성군', {now: " + AG_NOW + ", maxDetails: 2, concurrency: 1}")
+det22 = [c for c in calls22 if 'getOpengResultListInfoCnstwkPreparPcDetail' in c]
+check('v1.0.8 상한: maxDetails=2 만큼만 예비가격상세 조회', err22 is None and len(det22) == 2, (err22, len(det22)))
+check('v1.0.8 상한: 최신 개찰 순(12-17 → 12-16)으로 고른다',
+      len(det22) == 2 and 'R26BK77000005' in det22[0] and 'R26BK77000004' in det22[1], [c[:130] for c in det22])
+check('v1.0.8 상한: detailTargets=2, listCount=5', bool(res22) and res22.get('listCount') == 5 and res22.get('detailTargets') == 2, res22 and (res22.get('listCount'), res22.get('detailTargets')))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 23) 예비가격상세 조회 중 HTTP 429 → 남은 조회를 중단하고 부분 결과
+P_AW = [
+    {'bidNtceNo': 'R26BK66000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 A', 'dminsttNm': '장성군', 'sucsfbidRate': '88.1', 'rlOpengDt': '2026-12-16 11:00:00', 'prtcptCnum': '10'},
+    {'bidNtceNo': 'R26BK66000002', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 B', 'dminsttNm': '장성군', 'sucsfbidRate': '87.9', 'rlOpengDt': '2026-12-15 11:00:00', 'prtcptCnum': '9'},
+]
+ROUTE_429_DETAIL = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202612112030') return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK66000001') >= 0) return { body: %s };
+    return { status: 429, body: '' };
+  }
+  return null;
+}
+""" % (json.dumps(body(P_AW, 2), ensure_ascii=False), NO_DATA_JSON,
+       json.dumps(body(prepar_rows('R26BK66000001', 100100000, 100000000), 15), ensure_ascii=False))
+res23, err23, calls23 = run_agency(ROUTE_429_DETAIL, "'KEY', '장성군', {now: " + AG_NOW + ", concurrency: 1}")
+a23 = res23 and res23.get('analysis')
+check('v1.0.8 429(상세): 예외 없이 부분 결과(aborted:true) 반환', err23 is None and res23 and res23.get('ok') is True and res23.get('aborted') is True, (err23, res23 and res23.get('aborted')))
+check('v1.0.8 429(상세): 성공한 1건만 분석에 반영(count=1·추천 100.1)', bool(a23) and a23['count'] == 1 and a23['recommendedRate'] == 100.1 and res23.get('detailCount') == 1, a23 and (a23['count'], a23['recommendedRate']))
+check('v1.0.8 429(상세): 429 난 공고 이후로는 호출하지 않는다', len([c for c in calls23 if 'PreparPcDetail' in c]) == 2, len([c for c in calls23 if 'PreparPcDetail' in c]))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 24) 낙찰현황 목록 조회 중 HTTP 429 → 남은 구간·예비가격 조회 중단
+ROUTE_429_LIST = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202612112030') return { body: %s };
+    return { status: 429, body: '' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    return { body: %s };
+  }
+  return null;
+}
+""" % (json.dumps(body(P_AW[:1], 1), ensure_ascii=False),
+       json.dumps(body(prepar_rows('R26BK66000001', 100100000, 100000000), 15), ensure_ascii=False))
+res24, err24, calls24 = run_agency(ROUTE_429_LIST, "'KEY', '장성군', {now: " + AG_NOW + "}")
+check('v1.0.8 429(목록): 부분 결과 반환(aborted:true·listCount=1)', err24 is None and res24 and res24.get('ok') is True and res24.get('aborted') is True and res24.get('listCount') == 1, (err24, res24 and res24.get('aborted')))
+check('v1.0.8 429(목록): 구간 조회 2회에서 멈추고 예비가격은 부르지 않는다',
+      len([c for c in calls24 if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 2 and
+      len([c for c in calls24 if 'PreparPcDetail' in c]) == 0, [c[:120] for c in calls24])
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 25) 모든 구간 코드 03(조회 결과 없음) → 오류 없이 빈 분석
+ROUTE_NODATA = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) return { body: '%s' };
+  return null;
+}
+""" % NO_DATA_JSON
+res25, err25, calls25 = run_agency(ROUTE_NODATA, "'KEY', '장성군', {now: " + AG_NOW + "}")
+a25 = res25 and res25.get('analysis')
+check('v1.0.8 빈 결과: 코드 03 은 오류가 아니라 표본 없음', err25 is None and res25 and res25.get('ok') is True and res25.get('listCount') == 0 and bool(a25) and a25['count'] == 0 and a25['recommendedRate'] is None, (err25, res25 and res25.get('listCount')))
+check('v1.0.8 빈 결과: 4구간 모두 조회하고 예비가격 호출 없음', len([c for c in calls25 if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4 and len([c for c in calls25 if 'PreparPcDetail' in c]) == 0, len(calls25))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 26) 예비가격상세가 비어 있는 건은 제외되고 나머지로 분석
+ROUTE_NOPREPAR = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202612112030') return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK55000001') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    json.dumps(body([
+        {'bidNtceNo': 'R26BK55000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 1', 'dminsttNm': '장성군', 'sucsfbidRate': '88.0', 'sucsfbidAmt': '88100000', 'rlOpengDt': '2026-12-16 11:00:00'},
+        {'bidNtceNo': 'R26BK55000002', 'bidNtceOrd': '000', 'bidNtceNm': '장성 공사 2', 'dminsttNm': '장성군', 'sucsfbidRate': '88.0', 'sucsfbidAmt': '88000000', 'rlOpengDt': '2026-12-15 11:00:00'},
+    ], 2), ensure_ascii=False),
+    NO_DATA_JSON,
+    json.dumps(body(prepar_rows('R26BK55000001', 100100000, 100000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+res26, err26, calls26 = run_agency(ROUTE_NOPREPAR, "'KEY', '장성군', {now: " + AG_NOW + "}")
+a26 = res26 and res26.get('analysis')
+check('v1.0.8 예비가격 없음: 상세가 빈 건은 제외(count=1, excluded=1)', err26 is None and bool(a26) and a26['count'] == 1 and a26['excluded'] == 1, (err26, a26 and (a26['count'], a26['excluded'])))
+check('v1.0.8 예비가격 없음: 분석 성공·오류로 세지 않음(detailErrors=0)', bool(res26) and res26.get('detailErrors') == 0 and res26.get('detailCount') == 1, res26 and (res26.get('detailErrors'), res26.get('detailCount')))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 27) 코드 30(등록되지 않은 키) → 명확한 오류
+json_keyerr = json.dumps({'response': {'header': {'resultCode': '30', 'resultMsg': 'SERVICE_KEY_IS_NOT_REGISTERED_ERROR'}, 'body': {'items': '', 'totalCount': 0}}}, ensure_ascii=False)
+ROUTE_KEYERR = r"""
+function (url) { return { body: %s }; }
+""" % json.dumps(json_keyerr, ensure_ascii=False)
+res27, err27, calls27 = run_agency(ROUTE_KEYERR, "'KEY', '장성군', {now: " + AG_NOW + "}")
+check('v1.0.8 잘못된 키: 결과 없이 ServiceKey 오류를 던진다', res27 is None and err27 and ('ServiceKey' in err27 or '등록되지 않은' in err27), (res27, err27))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
 
 print()
 print('FAILED:', FAIL if FAIL else 'none')

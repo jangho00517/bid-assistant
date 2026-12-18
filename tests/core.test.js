@@ -606,5 +606,164 @@ check('철콘 판별: 목록 필터(solo/rc) 와 API 매핑에 반영', () => {
   assert.equal(CORE.noticeRegionMatch({ region: '부산광역시', regionOk: true, regionSummary: '전라남도' }, 'gjjn'), true);
 });
 
+/* ---------- v1.0.8: 발주처(장성군) 사정률·낙찰률 분석 ---------- */
+
+check('발주처 분석: 레코드 정규화 — 사정률 = 예정가격/기초금액×100, 낙찰률', () => {
+  const r = CORE.normalizeAgencyRateRecord({
+    bidNtceNo: 'R26BK10000001', bidNtceOrd: '000', bidNtceNm: '장성군 농로 정비공사',
+    dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-12-16 11:00:00',
+    bssamt: '100000000', plnprc: '100237000', sucsfbidRate: '88.123', sucsfbidAmt: '88226000', prtcptCnum: '12'
+  });
+  assert.equal(r.noticeNo, 'R26BK10000001');
+  assert.equal(r.name, '장성군 농로 정비공사');
+  assert.equal(r.openDate, '2026-12-16 11:00:00');
+  assert.equal(r.bssamt, 100000000);
+  assert.equal(r.plnprc, 100237000);
+  assert.equal(r.assessmentRate, 100.237);
+  assert.equal(r.awardRate, 88.123); // 소수점 낙찰률을 버리지 않는다
+  assert.equal(r.awardAmount, 88226000);
+  assert.equal(r.awardRateBase, 88.226);
+  assert.equal(r.prtcptCnum, 12);
+  assert.equal(r.valid, true);
+  assert.equal(r.estimateDerived, false);
+
+  // 합리적 범위(95~105%) 밖이면 제외 대상
+  assert.equal(CORE.normalizeAgencyRateRecord({ bssamt: 100000000, plnprc: 120000000 }).valid, false);
+  assert.equal(CORE.normalizeAgencyRateRecord({ bssamt: 100000000, plnprc: 90000000 }).valid, false);
+  // 기초금액·예정가격이 없으면 무효
+  const empty = CORE.normalizeAgencyRateRecord({ bssamt: '0', plnprc: '100000000' });
+  assert.equal(empty.assessmentRate, null);
+  assert.equal(empty.valid, false);
+});
+
+check('발주처 분석: 예정가격이 없으면 낙찰금액 ÷ 낙찰률로 도출', () => {
+  const r = CORE.normalizeAgencyRateRecord({
+    bidNtceNm: '도출 테스트', bssamt: 200000000, sucsfbidAmt: 175590000, sucsfbidRate: 87.795
+  });
+  // 175,590,000 / 0.87795 = 200,000,000
+  assert.equal(r.plnprc, 200000000);
+  assert.equal(r.estimateDerived, true);
+  assert.equal(r.assessmentRate, 100);
+  assert.equal(r.valid, true);
+});
+
+check('발주처 분석: analyzeAgencyRates 평균·중앙값·표준편차·추천 사정률·낙찰률', () => {
+  const recs = [
+    { bidNtceNo: 'A', bidNtceNm: '공사 A', dminsttNm: '장성군', rlOpengDt: '2026-12-01 11:00:00', bssamt: '100000000', plnprc: '100100000', sucsfbidRate: '88.0', sucsfbidAmt: '88100000', prtcptCnum: '10' },
+    { bidNtceNo: 'B', bidNtceNm: '공사 B', dminsttNm: '장성군', rlOpengDt: '2026-12-05 11:00:00', bssamt: '200000000', plnprc: '200200000', sucsfbidRate: '87.5', sucsfbidAmt: '175175000', prtcptCnum: '7' },
+    { bidNtceNo: 'C', bidNtceNm: '공사 C', dminsttNm: '장성군', rlOpengDt: '2026-12-10 11:00:00', bssamt: '150000000', plnprc: '150450000', sucsfbidRate: '88.25', sucsfbidAmt: '132772000', prtcptCnum: '9' },
+    { bidNtceNo: 'D', bidNtceNm: '공사 D', dminsttNm: '장성군', rlOpengDt: '2026-12-14 11:00:00', bssamt: '300000000', plnprc: '300000000', sucsfbidRate: '87.9', sucsfbidAmt: '263700000', prtcptCnum: '14' },
+    { bidNtceNo: 'E', bidNtceNm: '범위 밖', dminsttNm: '장성군', rlOpengDt: '2026-12-15 11:00:00', bssamt: '100000000', plnprc: '120000000', sucsfbidRate: '88.0', sucsfbidAmt: '105600000', prtcptCnum: '3' }
+  ];
+  const a = CORE.analyzeAgencyRates(recs);
+  assert.equal(a.count, 4);
+  assert.equal(a.excluded, 1);
+  assert.equal(a.total, 5);
+  assert.equal(a.mean, 100.125);
+  assert.equal(a.median, 100.1);
+  assert.equal(a.min, 100);
+  assert.equal(a.max, 100.3);
+  assert.equal(a.stddev, 0.109);
+  assert.equal(a.recommendedRate, 100.106);
+  assert.equal(a.awardRateMean, 87.913);
+  assert.equal(a.awardRateMedian, 87.95);
+  // 최근 개찰 순(내림차순)
+  assert.deepEqual(a.recent.map((r) => r.noticeNo), ['D', 'C', 'B', 'A']);
+  const first = a.recent[0];
+  assert.equal(first.name, '공사 D');
+  assert.equal(first.openDate, '2026-12-14 11:00:00');
+  assert.equal(first.bssamt, 300000000);
+  assert.equal(first.plnprc, 300000000);
+  assert.equal(first.assessmentRate, 100);
+  assert.equal(first.awardRate, 87.9);
+  assert.equal(first.prtcptCnum, 14);
+});
+
+check('발주처 분석: 표본이 없으면 null/빈 목록', () => {
+  const a = CORE.analyzeAgencyRates([]);
+  assert.equal(a.count, 0);
+  assert.equal(a.recommendedRate, null);
+  assert.equal(a.mean, null);
+  assert.equal(a.median, null);
+  assert.equal(a.awardRateMean, null);
+  assert.deepEqual(a.recent, []);
+  assert.equal(a.recommendedRate === null, true);
+  // 무효 표본만 있는 경우도 빈 결과 + excluded
+  const b = CORE.analyzeAgencyRates([{ bssamt: 100, plnprc: 130 }]);
+  assert.equal(b.count, 0);
+  assert.equal(b.excluded, 1);
+});
+
+check('발주처 분석: 최근 추이를 반영하고 최근 건은 최대 10건', () => {
+  const recs = [];
+  // 오래된 4건 100.0, 최근 4건 100.4 (날짜는 최근일수록 뒤 인덱스)
+  for (let i = 0; i < 8; i++) {
+    const rate = i < 4 ? 100.0 : 100.4;
+    const day = String(1 + i * 2).padStart(2, '0');
+    recs.push({
+      bidNtceNo: 'N' + i, bidNtceNm: '공사 ' + i, rlOpengDt: '2026-12-' + day + ' 11:00:00',
+      bssamt: 100000000, plnprc: Math.round(100000000 * rate / 100), sucsfbidRate: '88.0'
+    });
+  }
+  const a = CORE.analyzeAgencyRates(recs);
+  assert.equal(a.count, 8);
+  assert.equal(a.median, 100.2);
+  assert.equal(a.recommendedRate, 100.188); // 중앙값(100.2) + 최근 5건 중앙값(100.4) + 밀집구간 반영
+  assert.equal(a.recent.length, 8);
+  const many = [];
+  for (let i = 0; i < 12; i++) {
+    many.push({ bidNtceNo: 'M' + i, bidNtceNm: '공사 M' + i, rlOpengDt: '2026-11-' + String(1 + i).padStart(2, '0') + ' 11:00:00', bssamt: 100000000, plnprc: 100100000 });
+  }
+  const b = CORE.analyzeAgencyRates(many);
+  assert.equal(b.recent.length, 10);
+  assert.equal(b.recent[0].noticeNo, 'M11');
+  assert.equal(b.recent[9].noticeNo, 'M2');
+});
+
+check('추천 투찰가: calcRecommendedBid 예정가격·올림·A값·시나리오', () => {
+  // A값 없음
+  const r = CORE.calcRecommendedBid({ bssamt: 100000000, aValue: 0, lwltRate: 87.745, targetAssessmentRate: 100.1 });
+  assert.equal(r.ok, true);
+  assert.equal(r.estimatedPlnprc, 100100000);
+  assert.equal(r.bidAmount, 87832745); // ceil(100100000 × 0.87745)
+  assert.equal(r.bidRatio, 87.833);
+  assert.equal(r.rangeLow, 99.8);
+  assert.equal(r.rangeHigh, 100.4);
+  assert.equal(r.scenarios.length, 3);
+  assert.deepEqual(r.scenarios.map((s) => s.key), ['conservative', 'recommended', 'aggressive']);
+  assert.deepEqual(r.scenarios.map((s) => s.label), ['보수', '추천', '공격']);
+  assert.equal(r.scenarios[0].rate, 100.4);
+  assert.equal(r.scenarios[0].bidAmount, 88095980);
+  assert.equal(r.scenarios[1].bidAmount, r.bidAmount);
+  assert.equal(r.scenarios[1].diffFromRecommended, 0);
+  assert.equal(r.scenarios[2].rate, 99.8);
+  assert.equal(r.scenarios[2].bidAmount, 87569510);
+  assert.ok(r.scenarios[0].bidAmount > r.scenarios[1].bidAmount && r.scenarios[1].bidAmount > r.scenarios[2].bidAmount);
+  assert.ok(r.scenarios[0].diffFromRecommended > 0 && r.scenarios[2].diffFromRecommended < 0);
+
+  // A값 반영
+  const ra = CORE.calcRecommendedBid({ bssamt: 100000000, aValue: 10000000, lwltRate: 87.745, targetAssessmentRate: 100.1 });
+  assert.equal(ra.estimatedPlnprc, 100100000);
+  assert.equal(ra.bidAmount, 89058245); // ceil((100100000-10000000)×0.87745 + 10000000)
+
+  // 소수점이 생기는 경우 올림
+  const rc = CORE.calcRecommendedBid({ bssamt: 385000000, aValue: 0, lwltRate: 87.745, targetAssessmentRate: 100.237 });
+  assert.equal(rc.estimatedPlnprc, 385912450);
+  assert.equal(rc.bidAmount, 338618880); // raw 338,618,879.2525 → ceil
+
+  // 정확히 정수인 금액이 부동소수점 오차로 1원 더해지지 않는다
+  const re = CORE.calcRecommendedBid({ bssamt: 100000000, aValue: 0, lwltRate: 87.745, targetAssessmentRate: 100 });
+  assert.equal(re.estimatedPlnprc, 100000000);
+  assert.equal(re.bidAmount, 87745000);
+
+  // 잘못된 입력
+  const bad = CORE.calcRecommendedBid({ bssamt: 0, aValue: 0, lwltRate: 87.745, targetAssessmentRate: 100 });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.bidAmount, 0);
+  assert.equal(bad.scenarios.length, 0);
+  const bad2 = CORE.calcRecommendedBid({ bssamt: 100000000, lwltRate: 0, targetAssessmentRate: 100 });
+  assert.equal(bad2.ok, false);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (typeof process !== 'undefined') process.exitCode = failed ? 1 : 0;

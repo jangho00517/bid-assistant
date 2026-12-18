@@ -595,6 +595,275 @@
   }
 
   /* ---------------------------------------------------------
+     4-1. 발주처(장성군) 사정률 · 낙찰률 분석 (v1.0.8)
+     - 사정률(%) = 예정가격(plnprc) / 기초금액(bssamt) × 100
+     - 낙찰률(%) = 최종낙찰금액 / 예정가격 × 100 (나라장터 sucsfbidRate)
+     - 유효 표본: 기초금액·예정가격이 양수이고 사정률이 95~105% 인 건만
+     --------------------------------------------------------- */
+  const AGENCY_RATE_MIN = 95;
+  const AGENCY_RATE_MAX = 105;
+  const AGENCY_SCENARIO_DELTA = 0.3;
+
+  function round3(v) {
+    return Math.round(Number(v) * 1000) / 1000;
+  }
+
+  function meanOf(values) {
+    const arr = (values || []).filter((v) => typeof v === 'number' && isFinite(v));
+    if (!arr.length) return null;
+    return arr.reduce((a, b) => a + b, 0) / arr.length;
+  }
+
+  function medianOf(values) {
+    const arr = (values || []).filter((v) => typeof v === 'number' && isFinite(v)).sort((a, b) => a - b);
+    if (!arr.length) return null;
+    const mid = Math.floor(arr.length / 2);
+    return arr.length % 2 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+  }
+
+  function amountToNumber(v) {
+    if (v === null || v === undefined || v === '') return null;
+    const n = parseAmount(v, 1);
+    return n !== null && isFinite(n) ? n : null;
+  }
+
+  /** 율(낙찰률 등)처럼 소수점이 있는 값은 버리지 않고 그대로 숫자로 읽는다 */
+  function rateToNumber(v) {
+    if (v === null || v === undefined || v === '') return null;
+    const s = String(v).replace(/,/g, '').trim();
+    if (!s) return null;
+    const n = Number(s);
+    return isFinite(n) ? n : null;
+  }
+
+  /** 개찰/낙찰 원본(API item 또는 정규화 객체) → 사정률 계산용 레코드 */
+  function normalizeAgencyRateRecord(raw) {
+    const r = raw || {};
+    const bssRaw = amountToNumber(pick(r, ['bssamt', 'bssAmt', 'base', '기초금액']));
+    let pln = amountToNumber(pick(r, ['plnprc', 'plnPrc', 'planPrice', 'estimate', '예정가격']));
+    const awardRateRaw = rateToNumber(pick(r, ['awardRate', 'sucsfbidRate', '낙찰률']));
+    const awardAmountRaw = amountToNumber(pick(r, ['awardAmount', 'sucsfbidAmt', '낙찰금액']));
+    const awardRate = (awardRateRaw !== null && awardRateRaw > 0 && awardRateRaw <= 120) ? awardRateRaw : null;
+    const awardAmount = (awardAmountRaw !== null && awardAmountRaw > 0) ? awardAmountRaw : null;
+    const participants = amountToNumber(pick(r, ['prtcptCnum', 'participants', '참여업체수']));
+
+    let estimateDerived = false;
+    if ((pln === null || pln <= 0) && awardAmount && awardRate) {
+      // 예정가격이 비어 있으면 낙찰금액 ÷ 낙찰률로 도출한다
+      pln = Math.round(awardAmount / (awardRate / 100));
+      estimateDerived = true;
+    }
+    if (pln !== null && pln <= 0) pln = null;
+    const bss = (bssRaw !== null && bssRaw > 0) ? bssRaw : null;
+    const assessmentRate = (bss && pln) ? round3(pln / bss * 100) : null;
+    const valid = assessmentRate !== null && assessmentRate >= AGENCY_RATE_MIN && assessmentRate <= AGENCY_RATE_MAX;
+
+    return {
+      noticeNo: String(pick(r, ['noticeNo', 'bidNtceNo', 'no']) || '').trim(),
+      ord: String(pick(r, ['ord', 'bidNtceOrd']) || '').trim(),
+      name: String(pick(r, ['name', 'bidNtceNm', '공고명']) || '').trim() || '(공고명 없음)',
+      agency: String(pick(r, ['agency', 'dminsttNm', '발주처']) || '').trim(),
+      openDate: String(pick(r, ['openDate', 'rlOpengDt', 'opengDt', 'fnlSucsfDate', '개찰일']) || '').trim(),
+      bssamt: bss,
+      plnprc: pln,
+      assessmentRate: assessmentRate,
+      awardRate: awardRate,
+      awardAmount: awardAmount,
+      awardRateBase: (bss && awardAmount) ? round3(awardAmount / bss * 100) : null,
+      prtcptCnum: participants !== null ? participants : null,
+      estimateDerived: estimateDerived,
+      valid: valid
+    };
+  }
+
+  function recordDateSort(openDate) {
+    const p = parseDate(openDate);
+    // 날짜가 없는 건은 가장 오래된 것처럼 뒤에 둔다
+    return p ? p.sort : 0;
+  }
+
+  /** 중앙값 + 최근 5건 중앙값 + 밀집구간(폭 0.3%p)을 반영한 추천 사정률(소수점 3자리) */
+  function recommendAgencyRate(byDate) {
+    const rates = byDate.map((r) => r.assessmentRate);
+    if (!rates.length) return null;
+    const med = medianOf(rates);
+    if (rates.length < 3) return round3(med);
+
+    const recent = byDate.slice(0, Math.min(5, byDate.length)).map((r) => r.assessmentRate);
+    const recentMed = medianOf(recent);
+    let rec = 0.75 * med + 0.25 * recentMed;
+
+    // 밀집구간: 폭 0.3%p 안에 가장 많은 표본이 모인 구간(동률이면 폭이 좁은 구간)의 평균
+    const sorted = rates.slice().sort((a, b) => a - b);
+    let best = { count: 0, spread: Infinity, center: med };
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i; j < sorted.length; j++) {
+        const spread = sorted[j] - sorted[i];
+        if (spread > 0.3 + 1e-9) break;
+        const count = j - i + 1;
+        if (count > best.count || (count === best.count && spread < best.spread)) {
+          let sum = 0;
+          for (let k = i; k <= j; k++) sum += sorted[k];
+          best = { count: count, spread: spread, center: sum / count };
+        }
+      }
+    }
+    if (best.count >= 2 && best.count >= Math.ceil(rates.length * 0.5)) {
+      rec = 0.75 * rec + 0.25 * best.center;
+    }
+    return round3(Math.min(AGENCY_RATE_MAX, Math.max(AGENCY_RATE_MIN, rec)));
+  }
+
+  /**
+   * analyzeAgencyRates(records, { maxRecent })
+   *  - records: API item 원본(plnprc/bssamt/sucsfbidRate/rlOpengDt/...) 또는 정규화 레코드
+   *  - 반환: count, excluded, total, mean, median, min, max, stddev, recommendedRate,
+   *          awardRateMean, awardRateMedian, awardRateBaseMean, awardRateBaseMedian,
+   *          recent: [{ noticeNo, name, openDate, bssamt, plnprc, assessmentRate, awardRate, awardRateBase, prtcptCnum }]
+   */
+  function analyzeAgencyRates(records, options) {
+    const opts = options || {};
+    const maxRecent = Math.max(1, Math.floor(Number(opts.maxRecent) || 10));
+    const all = (Array.isArray(records) ? records : []).map(normalizeAgencyRateRecord);
+    const valid = all.filter((r) => r.valid);
+    const byDate = valid.slice().sort((a, b) => recordDateSort(b.openDate) - recordDateSort(a.openDate));
+    const out = {
+      count: valid.length,
+      excluded: all.length - valid.length,
+      total: all.length,
+      mean: null,
+      median: null,
+      min: null,
+      max: null,
+      stddev: null,
+      recommendedRate: null,
+      awardRateMean: null,
+      awardRateMedian: null,
+      awardRateBaseMean: null,
+      awardRateBaseMedian: null,
+      recent: []
+    };
+    if (!valid.length) return out;
+
+    const rates = valid.map((r) => r.assessmentRate);
+    const mean = meanOf(rates);
+    out.mean = round3(mean);
+    out.median = round3(medianOf(rates));
+    out.min = round3(Math.min.apply(null, rates));
+    out.max = round3(Math.max.apply(null, rates));
+    out.stddev = round3(Math.sqrt(rates.reduce((s, x) => s + (x - mean) * (x - mean), 0) / rates.length));
+    out.recommendedRate = recommendAgencyRate(byDate);
+
+    const awardRates = valid.map((r) => r.awardRate).filter((v) => v !== null && isFinite(v) && v > 0);
+    if (awardRates.length) {
+      out.awardRateMean = round3(meanOf(awardRates));
+      out.awardRateMedian = round3(medianOf(awardRates));
+    }
+    const awardBase = valid.map((r) => r.awardRateBase).filter((v) => v !== null && isFinite(v) && v > 0);
+    if (awardBase.length) {
+      out.awardRateBaseMean = round3(meanOf(awardBase));
+      out.awardRateBaseMedian = round3(medianOf(awardBase));
+    }
+    out.recent = byDate.slice(0, maxRecent).map((r) => ({
+      noticeNo: r.noticeNo,
+      name: r.name,
+      openDate: r.openDate,
+      bssamt: r.bssamt,
+      plnprc: r.plnprc,
+      assessmentRate: r.assessmentRate,
+      awardRate: r.awardRate,
+      awardRateBase: r.awardRateBase,
+      prtcptCnum: r.prtcptCnum
+    }));
+    return out;
+  }
+
+  /**
+   * calcRecommendedBid({ bssamt, aValue, lwltRate, targetAssessmentRate })
+   *  추정 예정가격 = round(기초금액 × 사정률/100)
+   *  추천 투찰 예정 금액 = ceil((추정 예정가격 − A값) × 낙찰하한율/100 + A값)
+   *   (낙찰하한가 미만 탈락을 막기 위해 올림)
+   *  ±0.3%p 시나리오 3개(보수/추천/공격)도 함께 반환한다.
+   */
+  function calcRecommendedBid(opts) {
+    const o = opts || {};
+    const bssamt = Math.max(0, Number(o.bssamt) || 0);
+    const aValue = Math.max(0, Number(o.aValue) || 0);
+    const lwltRate = Number(o.lwltRate);
+    const targetRate = Number(o.targetAssessmentRate);
+    const valid = bssamt > 0 && isFinite(lwltRate) && lwltRate > 0 && isFinite(targetRate) && targetRate > 0;
+    if (!valid) {
+      return {
+        ok: false,
+        bssamt: bssamt,
+        aValue: aValue,
+        lwltRate: isFinite(lwltRate) ? lwltRate : 0,
+        targetAssessmentRate: isFinite(targetRate) ? targetRate : 0,
+        estimatedPlnprc: 0,
+        bidAmount: 0,
+        bidRatio: 0,
+        delta: AGENCY_SCENARIO_DELTA,
+        rangeLow: null,
+        rangeHigh: null,
+        scenarios: [],
+        error: '기초금액 · 낙찰하한율 · 목표 사정률을 확인해 주세요.'
+      };
+    }
+
+    const build = (rate) => {
+      const r3 = round3(rate);
+      const estimatedPlnprc = Math.round(bssamt * (r3 / 100));
+      const raw = (estimatedPlnprc - aValue) * (lwltRate / 100) + aValue;
+      // 부동소수점 오차(정수 금액이 아주 조금 크게 나오는 경우)로 1원이 더해지지 않게 보정
+      const bidAmount = Math.max(0, Math.ceil(raw - 1e-6));
+      return {
+        rate: r3,
+        estimatedPlnprc: estimatedPlnprc,
+        bidAmount: bidAmount,
+        bidRatio: bssamt > 0 ? round3(bidAmount / bssamt * 100) : 0
+      };
+    };
+
+    const target = round3(targetRate);
+    const rec = build(target);
+    const defs = [
+      { key: 'conservative', label: '보수', delta: AGENCY_SCENARIO_DELTA, note: '사정률 +0.3%p — 하한 미달 위험을 줄인 안전 금액' },
+      { key: 'recommended', label: '추천', delta: 0, note: '장성군 최근 분석 추천 사정률' },
+      { key: 'aggressive', label: '공격', delta: -AGENCY_SCENARIO_DELTA, note: '사정률 -0.3%p — 낮은 금액으로 낙찰 확률을 노림' }
+    ];
+    const scenarios = defs.map((d) => {
+      const b = build(target + d.delta);
+      return {
+        key: d.key,
+        label: d.label,
+        delta: d.delta,
+        note: d.note,
+        rate: b.rate,
+        estimatedPlnprc: b.estimatedPlnprc,
+        bidAmount: b.bidAmount,
+        bidRatio: b.bidRatio,
+        diffFromRecommended: b.bidAmount - rec.bidAmount
+      };
+    });
+
+    return {
+      ok: true,
+      bssamt: bssamt,
+      aValue: aValue,
+      lwltRate: lwltRate,
+      targetAssessmentRate: target,
+      estimatedPlnprc: rec.estimatedPlnprc,
+      bidAmount: rec.bidAmount,
+      bidRatio: rec.bidRatio,
+      delta: AGENCY_SCENARIO_DELTA,
+      rangeLow: round3(target - AGENCY_SCENARIO_DELTA),
+      rangeHigh: round3(target + AGENCY_SCENARIO_DELTA),
+      scenarios: scenarios,
+      error: ''
+    };
+  }
+
+  /* ---------------------------------------------------------
      5. 투찰 이력 통계
      --------------------------------------------------------- */
   function historyStats(list) {
@@ -1194,6 +1463,16 @@
     calcBid,
     rateTable,
     applyRounding,
+    normalizeAgencyRateRecord,
+    analyzeAgencyRates,
+    calcRecommendedBid,
+    round3,
+    meanOf,
+    medianOf,
+    rateToNumber,
+    AGENCY_RATE_MIN,
+    AGENCY_RATE_MAX,
+    AGENCY_SCENARIO_DELTA,
     historyStats,
     parseDelimited,
     detectDelimiter,
