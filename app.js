@@ -7,7 +7,7 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.10';
+  const APP_VERSION = '1.1.0';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -460,7 +460,7 @@
         if (lower.endsWith('.csv') || lower.endsWith('.txt') || file.type === 'text/csv') {
           const text = await file.text();
           const rows = CORE.parseDelimited(text);
-          collectRows(rows, file.name);
+          processTableRows(rows, file.name);
         } else {
           if (!window.XLSX) {
             toast('엑셀 라이브러리를 불러오지 못했습니다. CSV로 저장해 올리거나 인터넷 연결 후 다시 시도해 주세요.', 5000);
@@ -471,7 +471,7 @@
           wb.SheetNames.forEach((sheetName) => {
             const sheet = wb.Sheets[sheetName];
             const rows = window.XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '', blankrows: false });
-            collectRows(rows, file.name + (wb.SheetNames.length > 1 ? ' · ' + sheetName : ''));
+            processTableRows(rows, file.name + (wb.SheetNames.length > 1 ? ' · ' + sheetName : ''));
           });
         }
       } catch (e) {
@@ -484,6 +484,16 @@
     showImportSummary();
   }
 
+  /** v1.1.0: 올린 표가 낙찰정보 엑셀이면 사정률 표본으로, 아니면 공고 목록으로 처리 */
+  function processTableRows(rows, label) {
+    const award = CORE.parseAwardExcelRows(rows);
+    if (award.detected) {
+      collectAwardRows(award, label);
+      return;
+    }
+    collectRows(rows, label);
+  }
+
   function collectRows(rows, label) {
     const built = CORE.buildNotices(rows, { source: 'excel' });
     if (built.notices.length) {
@@ -494,10 +504,69 @@
     }
   }
 
+  /**
+   * v1.1.0: 아이건설넷 낙찰정보 엑셀(igunsul_bid_*.xlsx) → 장성군 사정률 표본에 병합·캐시 저장·재분석
+   */
+  function collectAwardRows(award, label) {
+    const parsedNorm = award.records.map((r) => CORE.normalizeAgencyRateRecord(r));
+    const validCount = parsedNorm.filter((r) => r.valid).length;
+    if (!award.records.length) {
+      importBatch.push({ file: label, awardImport: { count: 0, added: 0, recommendedRate: null, sampleCount: 0 }, error: '낙찰정보 엑셀이지만 읽을 수 있는 낙찰 행이 없습니다.' });
+      return;
+    }
+    const baseBefore = agencyBaselineRecords();
+    const baseKeys = {};
+    baseBefore.forEach((r) => { if (r.noticeNo) baseKeys[r.noticeNo] = true; });
+    const added = parsedNorm.filter((r) => r.valid && r.noticeNo && !baseKeys[r.noticeNo]).length;
+    const combined = CORE.mergeAgencyRecords(baseBefore, award.records);
+    const analysis = CORE.analyzeAgencyRates(combined, { maxRecent: 10 });
+    const payload = {
+      ok: true,
+      agency: AGENCY_NAME,
+      days: AGENCY_DAYS,
+      mode: 'excel',
+      source: 'excel',
+      hasBaseline: true,
+      baselineCount: BUILTIN_AWARDS_INFO.count,
+      baselineLabel: BUILTIN_AWARDS_LABEL,
+      updatedBy: 'excel',
+      uploadedFile: label,
+      uploadedCount: validCount,
+      uploadedRows: award.total,
+      newRecordCount: added,
+      listCount: combined.length,
+      records: combined,
+      analysis: analysis,
+      cached: false,
+      fetchedAt: Date.now()
+    };
+    try {
+      const map = API.readAgencyStatsCache();
+      map[API.agencyStatsCacheKey(AGENCY_NAME, AGENCY_DAYS)] = { at: Date.now(), payload: payload };
+      API.writeAgencyStatsCache(map);
+    } catch (e) { console.warn('사정률 캐시 저장 실패', e); }
+    agencyStats = payload;
+    renderAgencyStats();
+    syncAgencyStatus();
+    importBatch.push({
+      file: label,
+      awardImport: { count: validCount, added: added, recommendedRate: analysis.recommendedRate, sampleCount: analysis.count }
+    });
+    toast('낙찰정보 엑셀 ' + validCount + '건을 장성군 사정률 표본에 병합했습니다. 추천 사정률 ' + fmtRate(analysis.recommendedRate) + '% (표본 ' + analysis.count + '건)', 3600);
+  }
+
   function showImportSummary() {
     if (!importBatch.length) return;
+    let hasAward = false;
     const parts = importBatch.map((b) => {
+      if (b.awardImport) hasAward = true;
       if (b.error) return '<li><span class="k">' + esc(b.file) + '</span><span class="v" style="color:#d92d20">' + esc(b.error) + '</span></li>';
+      if (b.awardImport) {
+        const aw = b.awardImport;
+        return '<li><span class="k">' + esc(b.file) + '</span><span class="v">낙찰정보 ' + aw.count + '건 — 장성군 사정률 표본에 병합' +
+          (aw.added ? ' · 신규 ' + aw.added + '건' : '') +
+          (aw.recommendedRate !== null && aw.recommendedRate !== undefined ? ' · 추천 ' + fmtRate(aw.recommendedRate) + '% (표본 ' + aw.sampleCount + '건)' : '') + '</span></li>';
+      }
       return '<li><span class="k">' + esc(b.file) + '</span><span class="v">' + b.added + '건 추가' + (b.updated ? ' · ' + b.updated + '건 갱신' : '') + '</span></li>';
     }).join('');
 
@@ -522,6 +591,7 @@
       title: '가져오기 결과',
       body: '<ul class="modal-list" style="margin-bottom:12px">' + parts + '</ul>' + mappingHtml +
         (warn.length ? '<p class="modal-note" style="color:#b54708">' + esc(warn.slice(0, 4).join(' ')) + '</p>' : '') +
+        (hasAward ? '<p class="modal-note">낙찰정보 엑셀은 공고 목록이 아니라 <b>장성군 사정률 표본</b>에 자동 병합됩니다. 사정률은 예정가격÷기초금액, 낙찰률은 1순위금액÷예정가격으로 다시 계산합니다.</p>' : '') +
         '<p class="modal-note" style="margin-top:10px">공고명·기초금액·마감일시 열만 맞으면 나머지는 비어 있어도 됩니다. 필요하면 카드의 <b>수정</b>에서 고칠 수 있습니다.</p>',
       actions: '<button class="btn btn-primary" type="button" data-close>확인</button>'
     });
@@ -610,7 +680,8 @@
     if (!el) return;
     const c = ensureCalc();
     if (c.rateSource === 'agency') {
-      el.textContent = '📊 장성군 최근 ' + AGENCY_DAYS + '일 분석 추천 사정률(' + fmtRate(c.rate) + '%) 적용 중 — 사정률을 직접 바꾸면 일반 계산으로 돌아갑니다.';
+      const label = (agencyStats && agencyStats.baselineLabel) ? agencyStats.baselineLabel : ('장성군 최근 ' + AGENCY_DAYS + '일 분석');
+      el.textContent = '📊 ' + label + ' 추천 사정률(' + fmtRate(c.rate) + '%) 적용 중 — 사정률을 직접 바꾸면 일반 계산으로 돌아갑니다.';
       el.className = 'field-note is-agency';
     } else {
       el.textContent = '실제 사정률은 복수예비가격 추첨으로 정해집니다(통상 기초금액 대비 97~103%).';
@@ -818,14 +889,98 @@
   }
 
   /* ---------------------------------------------------------
-     장성군 사정률 분석 (v1.0.8 → v1.0.10 inqryDiv=1·개찰결과 폴백)
+     장성군 사정률 분석 (v1.0.8 → v1.1.0 내장 67건 기준 표본·낙찰정보 엑셀)
      --------------------------------------------------------- */
   const AGENCY_NAME = '장성군';
   const AGENCY_DAYS = 28;
+  const BUILTIN_AWARDS_INFO = CORE.BUILTIN_JANGSEONG_AWARDS_INFO || { count: 67, label: '2026년 장성군 철콘 실제 개찰 67건 · 2026-12-18 기준' };
+  const BUILTIN_AWARDS_LABEL = BUILTIN_AWARDS_INFO.label;
 
   function fmtRate(v, digits) {
     if (v === null || v === undefined || !isFinite(v)) return '—';
     return Number(v).toFixed(digits === undefined ? 3 : digits);
+  }
+
+  /** 내장 장성군 실제 낙찰 표본 67건 (정규화) — 항상 기준선으로 유지 (v1.1.0) */
+  function builtinAwardRecords() {
+    return CORE.mergeAgencyRecords(CORE.BUILTIN_JANGSEONG_AWARDS || [], []);
+  }
+
+  /** 내장 67건만으로 바로 쓸 수 있는 사정률 분석 결과 (v1.1.0) */
+  function builtinAgencyStats() {
+    const recs = builtinAwardRecords();
+    return {
+      ok: true,
+      agency: AGENCY_NAME,
+      days: AGENCY_DAYS,
+      mode: 'builtin',
+      source: 'builtin',
+      hasBaseline: true,
+      baselineCount: recs.length,
+      baselineLabel: BUILTIN_AWARDS_LABEL,
+      listCount: recs.length,
+      records: recs,
+      analysis: CORE.analyzeAgencyRates(recs, { maxRecent: 10 }),
+      newRecordCount: 0,
+      cached: false,
+      fetchedAt: null
+    };
+  }
+
+  /** 현재 표본(업로드·API 포함) + 내장 67건 — G2B 새로 분석·낙찰정보 엑셀 병합의 기준선 */
+  function agencyBaselineRecords() {
+    const current = (agencyStats && Array.isArray(agencyStats.records)) ? agencyStats.records : [];
+    return CORE.mergeAgencyRecords(CORE.BUILTIN_JANGSEONG_AWARDS || [], current);
+  }
+
+  /** 어떤 분석 결과든 내장 67건 기준선을 빠짐없이 포함하도록 병합하고 분석을 다시 계산한다 */
+  function withBuiltinBaseline(payload) {
+    if (!payload || !payload.analysis) return builtinAgencyStats();
+    const builtin = builtinAwardRecords();
+    const records = Array.isArray(payload.records) ? payload.records : [];
+    const builtinKeys = {};
+    builtin.forEach((b) => { if (b.noticeNo) builtinKeys[b.noticeNo] = true; });
+    const recNorm = records.map((r) => CORE.normalizeAgencyRateRecord(r));
+    const extraNew = recNorm.filter((r) => r.valid && r.noticeNo && !builtinKeys[r.noticeNo]).length;
+    const combined = CORE.mergeAgencyRecords(builtin, records);
+    const already = payload.hasBaseline === true;
+    return Object.assign({}, payload, {
+      ok: true,
+      agency: payload.agency || AGENCY_NAME,
+      days: payload.days || AGENCY_DAYS,
+      hasBaseline: true,
+      baselineCount: (already && payload.baselineCount) ? payload.baselineCount : builtin.length,
+      baselineLabel: payload.baselineLabel || BUILTIN_AWARDS_LABEL,
+      records: combined,
+      analysis: CORE.analyzeAgencyRates(combined, { maxRecent: 10 }),
+      newRecordCount: already ? (Number(payload.newRecordCount) || 0) : extraNew
+    });
+  }
+
+  /** 상태줄을 현재 사정률 결과(내장 기준·G2B 병합·엑셀 병합)에 맞춘다 */
+  function syncAgencyStatus() {
+    const st = $('#agencyStatus');
+    if (!st) return;
+    const a = agencyStats && agencyStats.analysis;
+    if (!a || !(a.count > 0)) return;
+    const warn = agencyStats.aborted ? ' · ⚠️ ' + (agencyStats.abortReason || '일부 중단') : '';
+    if (agencyStats.updatedBy === 'api') {
+      const n = Number(agencyStats.newRecordCount) || 0;
+      if (n > 0) {
+        st.textContent = 'G2B 신규 ' + n + '건 병합 · 사정률 확인 ' + a.count + '건 (' + (agencyStats.baselineLabel || BUILTIN_AWARDS_LABEL) + ' + 신규 ' + n + '건) · 추천 사정률 ' + fmtRate(a.recommendedRate) + '%' + warn;
+      } else {
+        st.textContent = 'G2B 신규 0건 · 장성군 기준 표본 ' + (agencyStats.baselineCount || BUILTIN_AWARDS_INFO.count) + '건 유지 · 사정률 확인 ' + a.count + '건 · 추천 사정률 ' + fmtRate(a.recommendedRate) + '%' + warn;
+      }
+      st.className = 'hint ok';
+      return;
+    }
+    if (agencyStats.updatedBy === 'excel') {
+      st.textContent = '낙찰정보 엑셀 병합 완료 (' + (agencyStats.uploadedFile || '엑셀') + ') · 사정률 확인 ' + a.count + '건 · 추천 사정률 ' + fmtRate(a.recommendedRate) + '%';
+      st.className = 'hint ok';
+      return;
+    }
+    st.textContent = '기본 내장 표본 사용 중 · ' + BUILTIN_AWARDS_LABEL + ' · 추천 사정률 ' + fmtRate(a.recommendedRate) + '% — ↻ 새로 분석으로 나라장터 G2B 최신 낙찰과 병합할 수 있습니다.';
+    st.className = 'hint';
   }
 
   /** 저장된 장성군 공고의 raw.dminsttCd · ntceInsttCd · 정확한 기관명을 모아 분석에 넘긴다 (v1.0.9) */
@@ -867,8 +1022,21 @@
     const pct = (v) => (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toFixed(3) + '%';
     const days = stats.days || AGENCY_DAYS;
     const meta = [];
-    meta.push('최근 ' + days + '일' + (stats.expanded ? ' (56일 확장)' : ''));
-    meta.push('낙찰 ' + (stats.listCount || 0) + '건 중 사정률 확인 ' + a.count + '건' + (a.excluded ? ' · 제외 ' + a.excluded + '건' : ''));
+    if (stats.baselineLabel) {
+      // v1.1.0: 내장 67건 기준 표본(＋G2B·엑셀 병합)
+      meta.push(stats.baselineLabel);
+      if (stats.updatedBy === 'api') {
+        meta.push('G2B 신규 ' + (Number(stats.newRecordCount) || 0) + '건 병합');
+      } else if (stats.updatedBy === 'excel') {
+        meta.push('낙찰정보 엑셀 ' + (Number(stats.uploadedCount) || 0) + '건 병합');
+      } else if (Number(stats.newRecordCount) > 0) {
+        meta.push('추가 표본 ' + stats.newRecordCount + '건');
+      }
+      meta.push('사정률 확인 ' + a.count + '건' + (a.excluded ? ' · 제외 ' + a.excluded + '건' : ''));
+    } else {
+      meta.push('최근 ' + days + '일' + (stats.expanded ? ' (56일 확장)' : ''));
+      meta.push('낙찰 ' + (stats.listCount || 0) + '건 중 사정률 확인 ' + a.count + '건' + (a.excluded ? ' · 제외 ' + a.excluded + '건' : ''));
+    }
     if (stats.mode && stats.mode.indexOf('fallback') === 0) meta.push('수요기관 제한 없이 장성 검색');
     if (stats.mode && stats.mode.indexOf('openg') === 0) meta.push('개찰결과(개찰완료)에서 장성 검색');
     if (stats.matchedSource && stats.matchedSource.label) meta.push(stats.matchedSource.label);
@@ -949,7 +1117,7 @@
     if (agencyBusy) return null;
     const key = getApiKey();
     if (!key) {
-      toast('ServiceKey를 먼저 저장해 주세요. 설정 → 나라장터 API');
+      toast('기본 내장 장성군 표본(' + BUILTIN_AWARDS_LABEL + ')을 쓰고 있습니다. G2B 최신 낙찰을 병합하려면 ServiceKey를 저장해 주세요. (설정 → 나라장터 API)', 4200);
       const input = $('#apiKeyInput');
       if (input) input.focus();
       return null;
@@ -957,11 +1125,12 @@
     agencyBusy = true;
     renderAgencyStats();
     const st = $('#agencyStatus');
-    if (st) { st.textContent = '장성군 낙찰현황을 불러오는 중…'; st.className = 'hint'; }
+    if (st) { st.textContent = 'G2B 장성군 낙찰현황을 불러와 기준 표본과 병합하는 중…'; st.className = 'hint'; }
     const btns = ['#btnAgencyStats', '#btnCalcAgencyStats', '#btnAgencyStatsRefresh'];
     btns.forEach((s) => { const b = $(s); if (b) b.disabled = true; });
     try {
       const hints = agencyHints();
+      const baseRecords = agencyBaselineRecords();
       const res = await API.fetchAgencyAssessmentStats(key, AGENCY_NAME, {
         days: AGENCY_DAYS,
         proxy: getProxy(),
@@ -969,6 +1138,8 @@
         agencyCodes: hints.codes,
         agencyNames: hints.names,
         expandDays: true,
+        baseRecords: baseRecords,
+        baseLabel: BUILTIN_AWARDS_LABEL,
         onProgress: (p) => {
           const el = $('#agencyStatus');
           if (!el) return;
@@ -976,28 +1147,28 @@
           else if (p.phase === 'detail') el.textContent = '예비가격상세(예정가격·기초금액) 조회 중… ' + p.done + ' / ' + p.total + '건';
         }
       });
-      agencyStats = res;
+      agencyStats = withBuiltinBaseline(Object.assign({}, res, { updatedBy: 'api' }));
       renderAgencyStats();
-      const a = res.analysis || {};
-      if (st) {
-        if (a.count > 0) {
-          st.textContent = '분석 완료 · 장성군 최근 ' + (res.days || AGENCY_DAYS) + '일 사정률 확인 ' + a.count + '건 (낙찰 ' + (res.listCount || 0) + '건 중)' +
-            (res.expanded ? ' · 56일 확장' : '') +
-            (res.aborted ? ' · ⚠️ ' + (res.abortReason || '일부 중단') : '') + (res.cached ? ' · 12시간 캐시' : '');
-          st.className = 'hint ok';
-        } else {
-          const sum = agencyAttemptsSummary(res);
-          st.textContent = res.aborted
-            ? '⚠️ ' + (res.abortReason || '호출 한도로 조회를 중단했습니다.')
-            : '최근 ' + AGENCY_DAYS + '일 장성군 공사 사정률 표본을 찾지 못했습니다. (낙찰 ' + (res.listCount || 0) + '건)' +
-              (sum.responses ? ' · ' + sum.responses : '') + (sum.tried ? ' · 시도: ' + sum.tried : '');
-          st.className = 'hint' + (res.aborted ? ' error' : '');
-        }
+      syncAgencyStatus();
+      const a = agencyStats.analysis || {};
+      if (st && a.count > 0) {
+        st.textContent = st.textContent + (agencyStats.cached ? ' · 12시간 캐시' : '');
+        st.className = 'hint ok';
+      } else if (st) {
+        const sum = agencyAttemptsSummary(res);
+        st.textContent = res.aborted
+          ? '⚠️ ' + (res.abortReason || '호출 한도로 조회를 중단했습니다.')
+          : '최근 ' + AGENCY_DAYS + '일 장성군 공사 사정률 표본을 찾지 못했습니다. (낙찰 ' + (res.listCount || 0) + '건)' +
+            (sum.responses ? ' · ' + sum.responses : '') + (sum.tried ? ' · 시도: ' + sum.tried : '');
+        st.className = 'hint' + (res.aborted ? ' error' : '');
       }
+      const newCount = Number(agencyStats.newRecordCount) || 0;
       toast(a.count > 0
-        ? '장성군 추천 사정률 ' + fmtRate(a.recommendedRate) + '% (표본 ' + a.count + '건)'
-        : '장성군 사정률 분석: 표본을 찾지 못했습니다.', 3200);
-      return res;
+        ? (newCount > 0
+            ? 'G2B 신규 ' + newCount + '건 병합 · 추천 사정률 ' + fmtRate(a.recommendedRate) + '% (표본 ' + a.count + '건)'
+            : 'G2B 신규 0건 · 장성군 기준 표본 ' + (agencyStats.baselineCount || BUILTIN_AWARDS_INFO.count) + '건 유지 · 추천 ' + fmtRate(a.recommendedRate) + '%')
+        : '장성군 사정률 분석: 표본을 찾지 못했습니다.', 3600);
+      return agencyStats;
     } catch (e) {
       console.error(e);
       if (st) { st.textContent = (e && e.message) || '장성군 사정률 분석에 실패했습니다.'; st.className = 'hint error'; }
@@ -1929,14 +2100,20 @@
     db = loadDb();
     filters = { industry: db.settings.industry || 'solo', region: db.settings.region || 'eligible', amount: 'all', status: 'all', q: '' };
     ensureCalc();
+    // v1.1.0: 캐시(API·업로드)가 없거나 표본이 비면 내장 67건이 바로 활성 상태가 된다
     try {
       const hit = API.readAgencyStats(AGENCY_NAME, AGENCY_DAYS);
-      if (hit && hit.payload) {
-        agencyStats = Object.assign({}, hit.payload, { cached: hit.fresh });
+      if (hit && hit.payload && hit.payload.analysis && Number(hit.payload.analysis.count) > 0) {
+        agencyStats = withBuiltinBaseline(Object.assign({}, hit.payload, { cached: hit.fresh }));
+      } else {
+        agencyStats = builtinAgencyStats();
       }
-    } catch (e) { /* 캐시 없음/손상은 무시 */ }
+    } catch (e) {
+      agencyStats = builtinAgencyStats();
+    }
     bindEvents();
     renderAll();
+    syncAgencyStatus();
     const tab = (db.ui && db.ui.tab) || 'notices';
     switchTab(tab === 'calc' || tab === 'history' || tab === 'settings' ? tab : 'notices');
     const cred = loadCred();

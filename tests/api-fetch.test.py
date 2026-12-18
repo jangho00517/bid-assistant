@@ -1238,6 +1238,70 @@ check('v1.0.10 개찰결과 폴백 inqryDiv=1 전체 후보: mode=openg-search-d
       res38 and (res38.get('mode'), res38.get('matchedSource'), res38.get('analysis'), res38.get('attempts', [])[-1:]))
 ctx.eval('NaraApi.clearAgencyStatsCache();')
 
+# 39) v1.1.0: 내장 기준 표본(baseRecords)을 G2B API 결과와 bidNtceNo 기준으로 병합
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+BASE_RECS = [
+    {'bidNtceNo': 'R26BK70000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 기준 표본 공사 1',
+     'dminsttNm': '장성군', 'rlOpengDt': '2026-12-10 11:00', 'bssamt': '100000000', 'plnprc': '100200000',
+     'winAmt': '90000000', 'prtcptCnum': '5'},
+    # API 결과(AW_1)와 같은 공고 — API 값으로 덮어써져야 한다
+    {'bidNtceNo': 'R26BK88000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 삼계면 농로 정비공사',
+     'dminsttNm': '장성군', 'rlOpengDt': '2026-12-16 11:00', 'bssamt': '100000000', 'plnprc': '100000000',
+     'winAmt': '88000000', 'prtcptCnum': '10'},
+    {'bidNtceNo': 'R26BK70000003', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 기준 표본 공사 3',
+     'dminsttNm': '장성군', 'rlOpengDt': '2026-12-05 11:00', 'bssamt': '200000000', 'plnprc': '200800000',
+     'winAmt': '180000000', 'prtcptCnum': '7'}
+]
+BASE_RECS_JS = json.dumps(BASE_RECS, ensure_ascii=False)
+res39, err39, calls39 = run_agency(
+    ROUTE_AGENCY,
+    "'KEY', '장성군', {now: " + AG_NOW + ", baseRecords: " + BASE_RECS_JS + ", baseLabel: '2026년 장성군 철콘 실제 개찰 67건 · 2026-12-18 기준'}"
+)
+check('v1.1.0 병합: 기준 표본 3건 + API 신규 2건 = 5건(겹치는 1건은 한 번만)',
+      err39 is None and bool(res39) and len(res39.get('records', [])) == 5 and res39['analysis']['count'] == 5,
+      (err39, res39 and len(res39.get('records', [])), res39 and res39.get('analysis', {}).get('count')))
+check('v1.1.0 병합: newRecordCount 2 · apiRecordCount 3 · baselineCount 3 · hasBaseline·baselineLabel',
+      bool(res39) and res39.get('newRecordCount') == 2 and res39.get('apiRecordCount') == 3 and
+      res39.get('baselineCount') == 3 and res39.get('hasBaseline') is True and
+      res39.get('baselineLabel') == '2026년 장성군 철콘 실제 개찰 67건 · 2026-12-18 기준',
+      res39 and (res39.get('newRecordCount'), res39.get('apiRecordCount'), res39.get('baselineCount'), res39.get('baselineLabel')))
+rec39 = {r['noticeNo']: r for r in (res39 or {}).get('records', [])}
+check('v1.1.0 병합: 겹치는 R26BK88000001 은 API 값(사정률 100.1)으로, 기준 표본 2건은 그대로 유지',
+      rec39.get('R26BK88000001', {}).get('assessmentRate') == 100.1 and
+      rec39.get('R26BK70000001', {}).get('assessmentRate') == 100.2 and
+      rec39.get('R26BK70000003', {}).get('assessmentRate') == 100.4 and
+      rec39.get('R26BK88000002', {}).get('assessmentRate') == 100.1 and
+      rec39.get('R26BK88000003', {}).get('assessmentRate') == 100.3,
+      res39 and [(r['noticeNo'], r['assessmentRate']) for r in res39.get('records', [])])
+v2_39 = json.loads(ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')") or '{}')
+check('v1.1.0 병합: 캐시에도 병합 결과(5건·hasBaseline·newRecordCount 2)를 저장',
+      '장성군|28' in v2_39 and v2_39['장성군|28']['payload'].get('hasBaseline') is True and
+      len(v2_39['장성군|28']['payload'].get('records', [])) == 5 and
+      v2_39['장성군|28']['payload'].get('newRecordCount') == 2,
+      v2_39.get('장성군|28', {}).get('payload', {}).get('newRecordCount'))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 40) v1.1.0: G2B API가 0건을 돌려줘도 기준 표본(내장 67건 등)은 유지된다
+res40, err40, calls40 = run_agency(
+    ROUTE_NODATA,
+    "'KEY', '장성군', {now: " + AG_NOW + ", expandDays: false, baseRecords: " + BASE_RECS_JS + ", baseLabel: '2026년 장성군 철콘 실제 개찰 67건 · 2026-12-18 기준'}"
+)
+check('v1.1.0 G2B 0건: 기준 표본 3건 유지·newRecordCount 0·apiRecordCount 0·mode empty',
+      err40 is None and bool(res40) and res40.get('mode') == 'empty' and
+      res40['analysis']['count'] == 3 and res40['analysis']['recommendedRate'] == 100.175 and
+      len(res40.get('records', [])) == 3 and res40.get('newRecordCount') == 0 and
+      res40.get('apiRecordCount') == 0 and res40.get('baselineCount') == 3 and res40.get('hasBaseline') is True,
+      (err40, res40 and (res40.get('mode'), res40.get('analysis'), res40.get('newRecordCount'), res40.get('baselineCount'))))
+check('v1.1.0 G2B 0건: 기준 표본 3건 모두 그대로(내장 67건이 지워지지 않음)',
+      bool(res40) and [r['noticeNo'] for r in res40.get('records', [])] == ['R26BK70000001', 'R26BK88000001', 'R26BK70000003'],
+      res40 and [r['noticeNo'] for r in res40.get('records', [])])
+v2_40 = json.loads(ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')") or '{}')
+check('v1.1.0 G2B 0건: 병합 결과(기준 3건)가 캐시에 남고 0건으로 지워지지 않는다',
+      '장성군|28' in v2_40 and v2_40['장성군|28']['payload']['analysis']['count'] == 3 and
+      v2_40['장성군|28']['payload'].get('newRecordCount') == 0,
+      v2_40.get('장성군|28', {}).get('payload', {}).get('analysis'))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
 print()
 print('FAILED:', FAIL if FAIL else 'none')
 sys.exit(1 if FAIL else 0)

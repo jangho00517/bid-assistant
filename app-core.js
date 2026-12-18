@@ -730,8 +730,8 @@
     const bssRaw = amountToNumber(pick(r, ['bssamt', 'bssAmt', 'base', '기초금액']));
     let pln = amountToNumber(pick(r, ['plnprc', 'plnPrc', 'planPrice', 'estimate', '예정가격']));
     const awardRateRaw = rateToNumber(pick(r, ['awardRate', 'sucsfbidRate', '낙찰률']));
-    const awardAmountRaw = amountToNumber(pick(r, ['awardAmount', 'sucsfbidAmt', '낙찰금액']));
-    const awardRate = (awardRateRaw !== null && awardRateRaw > 0 && awardRateRaw <= 120) ? awardRateRaw : null;
+    const awardAmountRaw = amountToNumber(pick(r, ['awardAmount', 'sucsfbidAmt', 'winAmt', '낙찰금액']));
+    let awardRate = (awardRateRaw !== null && awardRateRaw > 0 && awardRateRaw <= 120) ? awardRateRaw : null;
     const awardAmount = (awardAmountRaw !== null && awardAmountRaw > 0) ? awardAmountRaw : null;
     const participants = amountToNumber(pick(r, ['prtcptCnum', 'participants', '참여업체수']));
 
@@ -742,6 +742,11 @@
       estimateDerived = true;
     }
     if (pln !== null && pln <= 0) pln = null;
+    // 낙찰률이 비어 있고 낙찰(1순위)금액·예정가격이 있으면 낙찰률 = 낙찰금액 ÷ 예정가격 × 100 (v1.1.0)
+    if (awardRate === null && awardAmount && pln) {
+      const derivedAwardRate = round3(awardAmount / pln * 100);
+      if (derivedAwardRate > 0 && derivedAwardRate <= 120) awardRate = derivedAwardRate;
+    }
     const bss = (bssRaw !== null && bssRaw > 0) ? bssRaw : null;
     const assessmentRate = (bss && pln) ? round3(pln / bss * 100) : null;
     const valid = assessmentRate !== null && assessmentRate >= AGENCY_RATE_MIN && assessmentRate <= AGENCY_RATE_MAX;
@@ -949,6 +954,134 @@
       scenarios: scenarios,
       error: ''
     };
+  }
+
+  /* =========================================================
+     4-2. 2026년 장성군 철콘 실제 낙찰·개찰 표본 67건 (v1.1.0)
+     출처: 아이건설넷 낙찰정보 downloads/낙찰2026-12-18_1.xlsx (시트 igunsul_bid_2026-12-18, 2026-12-18 21:25 기준)
+     - bssamt 기초금액, plnprc 예정가격, winAmt 1순위(낙찰)금액
+     - sucsfbidRate(낙찰률) = winAmt / plnprc × 100
+     - 사정률 = plnprc / bssamt × 100 (normalizeAgencyRateRecord 가 계산)
+     ========================================================= */
+  const BUILTIN_JANGSEONG_AWARDS_INFO = {
+    asOf: '2026-12-18',
+    count: 67,
+    source: '아이건설넷 낙찰정보 (igunsul_bid_2026-12-18)',
+    label: '2026년 장성군 철콘 실제 개찰 67건 · 2026-12-18 기준'
+  };
+
+  const BUILTIN_JANGSEONG_AWARDS = [
+    { bidNtceNo: 'R26BK01903002', bidNtceOrd: '000', bidNtceNm: '북하면 용두리 궐전마을 농로포장공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-12-18 11:00', bssamt: 38250000, plnprc: 38885950, winAmt: 37900000, sucsfbidRate: 97.465, prtcptCnum: 65 },
+    { bidNtceNo: 'R26BK01895353', bidNtceOrd: '000', bidNtceNm: '황룡면 와룡리 와곡마을 진입도로 확포장공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-12-16 11:00', bssamt: 183910000, plnprc: 180629575, winAmt: 164067000, sucsfbidRate: 90.831, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01846167', bidNtceOrd: '000', bidNtceNm: '동화면 남평리 환교마을 배수로 정비공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-11-26 11:00', bssamt: 22640000, plnprc: 22812450, winAmt: 20586000, sucsfbidRate: 90.24, prtcptCnum: 60 },
+    { bidNtceNo: 'R26BK01846005', bidNtceOrd: '000', bidNtceNm: '동화면 월산리 초지마을 안길 확포장공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-11-26 11:00', bssamt: 34820000, plnprc: 34817800, winAmt: 31417800, sucsfbidRate: 90.235, prtcptCnum: 63 },
+    { bidNtceNo: 'R26BK01804066', bidNtceOrd: '000', bidNtceNm: '삼서면 홍정리 서재마을 안길 확포장공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-11-06 14:10', bssamt: 36510000, plnprc: 36309150, winAmt: 32810000, sucsfbidRate: 90.363, prtcptCnum: 65 },
+    { bidNtceNo: 'R26BK01799745', bidNtceOrd: '000', bidNtceNm: '삼서면 두월리 두동마을 배수로 정비공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-11-04 11:00', bssamt: 27940000, plnprc: 27759825, winAmt: 25137000, sucsfbidRate: 90.552, prtcptCnum: 63 },
+    { bidNtceNo: 'R26BK01760969', bidNtceOrd: '000', bidNtceNm: '삼계면 죽림리 숙호마을 진입도로 확장공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-10-14 11:00', bssamt: 23673000, plnprc: 23621550, winAmt: 21294300, sucsfbidRate: 90.148, prtcptCnum: 62 },
+    { bidNtceNo: 'R26BK01742334', bidNtceOrd: '000', bidNtceNm: '삼계면 내계리 내구마을 배수로 설치공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-09-30 11:00', bssamt: 32080000, plnprc: 32418425, winAmt: 29233800, sucsfbidRate: 90.176, prtcptCnum: 64 },
+    { bidNtceNo: 'R26BK01736151', bidNtceOrd: '000', bidNtceNm: '삼서면 이문소하천 제방 포장공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-09-28 11:00', bssamt: 66014000, plnprc: 65844900, winAmt: 59461000, sucsfbidRate: 90.305, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01720994', bidNtceOrd: '000', bidNtceNm: '군도9호선(삼계면 발산리) 위험사면 정비공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-09-15 11:00', bssamt: 49131000, plnprc: 48850725, winAmt: 44107518, sucsfbidRate: 90.29, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01674988', bidNtceOrd: '000', bidNtceNm: '진원면 학전리 평촌마을 배수로 정비공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-08-14 11:00', bssamt: 26150000, plnprc: 25894450, winAmt: 23388000, sucsfbidRate: 90.321, prtcptCnum: 58 },
+    { bidNtceNo: 'R26BK01628188', bidNtceOrd: '000', bidNtceNm: '삼계면 부성리 불당마을 배수로 설치공사', dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-07-16 11:00', bssamt: 24760000, plnprc: 24542575, winAmt: 22145720, sucsfbidRate: 90.234, prtcptCnum: 61 },
+    { bidNtceNo: 'R26BK01585374', bidNtceOrd: '000', bidNtceNm: '삼계면 월연리 수남마을 배수로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-06-22 11:00', bssamt: 25360000, plnprc: 25295400, winAmt: 22840550, sucsfbidRate: 90.295, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01585280', bidNtceOrd: '000', bidNtceNm: '소규모 풍수해 위험지역(동화면외) 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-06-22 11:00', bssamt: 97720000, plnprc: 97314500, winAmt: 88012510, sucsfbidRate: 90.441, prtcptCnum: 69 },
+    { bidNtceNo: 'R26BK01585252', bidNtceOrd: '000', bidNtceNm: '동화면 남산리 황산마을 농로 확포장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-06-22 11:00', bssamt: 50311000, plnprc: 50118225, winAmt: 45257080, sucsfbidRate: 90.301, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01529848', bidNtceOrd: '000', bidNtceNm: '서능정려비 주변 화장실 설치사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-05-22 11:00', bssamt: 23472400, plnprc: 23187700, winAmt: 20844536, sucsfbidRate: 89.895, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01529813', bidNtceOrd: '000', bidNtceNm: '군도3호선 도로폭원 확보공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-05-22 11:00', bssamt: 32480000, plnprc: 32200300, winAmt: 29117300, sucsfbidRate: 90.426, prtcptCnum: 70 },
+    { bidNtceNo: 'R26BK01518094', bidNtceOrd: '000', bidNtceNm: '서삼면 모암리 모암마을 안길 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-05-18 11:30', bssamt: 29428000, plnprc: 29354125, winAmt: 26518014, sucsfbidRate: 90.338, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01506455', bidNtceOrd: '000', bidNtceNm: '북이면 백암리 게비온 옹벽 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-05-12 11:00', bssamt: 35830000, plnprc: 36045225, winAmt: 32556879, sucsfbidRate: 90.322, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01503123', bidNtceOrd: '000', bidNtceNm: '남면 선평선창외마마을 마을만들기사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-05-11 11:30', bssamt: 61630000, plnprc: 61804300, winAmt: 55843168, sucsfbidRate: 90.355, prtcptCnum: 71 },
+    { bidNtceNo: 'R26BK01497848', bidNtceOrd: '000', bidNtceNm: '진원면 매화마을 마을만들기사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-05-08 11:00', bssamt: 38280000, plnprc: 38846125, winAmt: 37906000, sucsfbidRate: 97.58, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01457994', bidNtceOrd: '000', bidNtceNm: '개발제한구역 진원면 상림지구 배수로 설치사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-16 11:00', bssamt: 49760000, plnprc: 49530650, winAmt: 44729130, sucsfbidRate: 90.306, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01457935', bidNtceOrd: '000', bidNtceNm: '동화면 황산마을 마을만들기사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-16 11:00', bssamt: 97920000, plnprc: 96791275, winAmt: 87432150, sucsfbidRate: 90.331, prtcptCnum: 69 },
+    { bidNtceNo: 'R26BK01439967', bidNtceOrd: '000', bidNtceNm: '남면 마령리 외마마을 위험 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-08 11:00', bssamt: 65714000, plnprc: 66296600, winAmt: 59830520, sucsfbidRate: 90.247, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01439919', bidNtceOrd: '000', bidNtceNm: '삼계면 부성리 절암마을 세천 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-08 11:00', bssamt: 45951000, plnprc: 46262025, winAmt: 41741100, sucsfbidRate: 90.228, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01436872', bidNtceOrd: '000', bidNtceNm: '삼계면 덕산리 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-07 11:00', bssamt: 36540000, plnprc: 36210525, winAmt: 32687060, sucsfbidRate: 90.27, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01436844', bidNtceOrd: '000', bidNtceNm: '남면 분향리 마흥마을 배수로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-07 11:00', bssamt: 23840000, plnprc: 23512325, winAmt: 21262800, sucsfbidRate: 90.433, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01436806', bidNtceOrd: '000', bidNtceNm: '장성읍 성산3리 청룡마을 용배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-07 11:00', bssamt: 62602000, plnprc: 62936200, winAmt: 56861060, sucsfbidRate: 90.347, prtcptCnum: 69 },
+    { bidNtceNo: 'R26BK01430103', bidNtceOrd: '000', bidNtceNm: '장성읍 유탕2리 배수로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-03 11:00', bssamt: 37557000, plnprc: 37379200, winAmt: 33767000, sucsfbidRate: 90.336, prtcptCnum: 64 },
+    { bidNtceNo: 'R26BK01429979', bidNtceOrd: '000', bidNtceNm: '2026년 유기농생태마을 육성사업(벼 육묘시설)(입찰대행)', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-04-03 11:00', bssamt: 63492000, plnprc: 63669675, winAmt: 57362000, sucsfbidRate: 90.093, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01421259', bidNtceOrd: '000', bidNtceNm: '동화면 구림리 구산마을 옹벽 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-31 11:00', bssamt: 53553000, plnprc: 53202275, winAmt: 48068000, sucsfbidRate: 90.35, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01421053', bidNtceOrd: '000', bidNtceNm: '북일면 오산리 북창마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-31 11:00', bssamt: 39841000, plnprc: 39024400, winAmt: 35499153, sucsfbidRate: 90.967, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01415308', bidNtceOrd: '000', bidNtceNm: '북이면 백암리 백암마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-30 11:00', bssamt: 23972000, plnprc: 24091775, winAmt: 21771470, sucsfbidRate: 90.369, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01415181', bidNtceOrd: '000', bidNtceNm: '북하면 대악리 풍기마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-30 11:00', bssamt: 41515000, plnprc: 41367275, winAmt: 37357820, sucsfbidRate: 90.308, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01414998', bidNtceOrd: '000', bidNtceNm: '서삼면 추암리 송계마을 농로 포장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-30 11:00', bssamt: 22318000, plnprc: 22494250, winAmt: 20319106, sucsfbidRate: 90.33, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01411152', bidNtceOrd: '000', bidNtceNm: '북이면 만무리 부동마을 농로 확포장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-26 11:00', bssamt: 26671000, plnprc: 26454675, winAmt: 23897500, sucsfbidRate: 90.334, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01410950', bidNtceOrd: '000', bidNtceNm: '북이면 달성리 달성전원마을 진입로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-26 11:00', bssamt: 27428000, plnprc: 27587175, winAmt: 24916361, sucsfbidRate: 90.319, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01405484', bidNtceOrd: '000', bidNtceNm: '삼서면 삼계리 삼봉마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-24 12:00', bssamt: 36648000, plnprc: 36604475, winAmt: 33100000, sucsfbidRate: 90.426, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01405343', bidNtceOrd: '000', bidNtceNm: '황룡면 맥호1리 맥동마을 배수로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-24 12:00', bssamt: 26060000, plnprc: 25991175, winAmt: 23494362, sucsfbidRate: 90.394, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01405287', bidNtceOrd: '000', bidNtceNm: '북하면 대악리 대악마을 용배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-24 12:00', bssamt: 29719000, plnprc: 29522775, winAmt: 26673200, sucsfbidRate: 90.348, prtcptCnum: 65 },
+    { bidNtceNo: 'R26BK01396915', bidNtceOrd: '000', bidNtceNm: '장성읍 성산３리 청룡마을 용배수로 확장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-20 11:00', bssamt: 54598000, plnprc: 53802300, winAmt: 48667890, sucsfbidRate: 90.457, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01396857', bidNtceOrd: '000', bidNtceNm: '황룡면 필암리 필암마을 용수로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-20 11:00', bssamt: 35680000, plnprc: 35200075, winAmt: 31831520, sucsfbidRate: 90.43, prtcptCnum: 69 },
+    { bidNtceNo: 'R26BK01396789', bidNtceOrd: '000', bidNtceNm: '남면 행정리 검정마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-20 11:00', bssamt: 40103000, plnprc: 40162200, winAmt: 36278400, sucsfbidRate: 90.33, prtcptCnum: 68 },
+    { bidNtceNo: 'R26BK01393958', bidNtceOrd: '000', bidNtceNm: '삼서면 월령월산마을 마을만들기사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-19 11:00', bssamt: 70080000, plnprc: 69538850, winAmt: 62915200, sucsfbidRate: 90.475, prtcptCnum: 14 },
+    { bidNtceNo: 'R26BK01386665', bidNtceOrd: '000', bidNtceNm: '북이면 모현리 모현마을 농로 확포장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-17 15:00', bssamt: 33038000, plnprc: 33092725, winAmt: 29892940, sucsfbidRate: 90.331, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01383497', bidNtceOrd: '000', bidNtceNm: '진원면 진원리 고산마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-16 11:00', bssamt: 29270000, plnprc: 28999525, winAmt: 26201600, sucsfbidRate: 90.352, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01383382', bidNtceOrd: '000', bidNtceNm: '북일면 오산1리 양막마을 농로 재포장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-16 11:00', bssamt: 32863000, plnprc: 32692200, winAmt: 29557600, sucsfbidRate: 90.412, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01383324', bidNtceOrd: '000', bidNtceNm: '삼계면 내계리 천방마을 용수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-16 11:00', bssamt: 36500000, plnprc: 36005675, winAmt: 32556540, sucsfbidRate: 90.421, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01383280', bidNtceOrd: '000', bidNtceNm: '장성읍 안평리 안평마을 농로 확포장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-16 11:00', bssamt: 29660000, plnprc: 29525725, winAmt: 26679910, sucsfbidRate: 90.362, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01383232', bidNtceOrd: '000', bidNtceNm: '장성읍 부흥리 신흥마을 옹벽 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-16 11:00', bssamt: 35306000, plnprc: 35610925, winAmt: 32169900, sucsfbidRate: 90.337, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01383086', bidNtceOrd: '000', bidNtceNm: '북일면 신흥리 갑동마을 농로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-16 11:00', bssamt: 23439000, plnprc: 23365400, winAmt: 21083880, sucsfbidRate: 90.235, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01369455', bidNtceOrd: '000', bidNtceNm: '장성읍 성산리 밀등마을 배수로 설치공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-10 11:00', bssamt: 36481000, plnprc: 36690625, winAmt: 33153109, sucsfbidRate: 90.359, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01369336', bidNtceOrd: '000', bidNtceNm: '삼계면 수산리 만화마을 진입로 확장공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-10 11:00', bssamt: 25521000, plnprc: 25375700, winAmt: 22933370, sucsfbidRate: 90.375, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01368941', bidNtceOrd: '000', bidNtceNm: '북하면 대악리 대악마을 배수로 정비공사', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-10 11:00', bssamt: 54695000, plnprc: 55035800, winAmt: 49681360, sucsfbidRate: 90.271, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01361866', bidNtceOrd: '000', bidNtceNm: '남면 외마소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-05 11:00', bssamt: 352650000, plnprc: 350498025, winAmt: 316718700, sucsfbidRate: 90.362, prtcptCnum: 1278 },
+    { bidNtceNo: 'R26BK01357873', bidNtceOrd: '000', bidNtceNm: '삼계면 만화소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-05 11:00', bssamt: 107369000, plnprc: 107476150, winAmt: 97084462, sucsfbidRate: 90.331, prtcptCnum: 65 },
+    { bidNtceNo: 'R26BK01357662', bidNtceOrd: '000', bidNtceNm: '동화면 연산소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-05 11:00', bssamt: 165410000, plnprc: 166802375, winAmt: 151249100, sucsfbidRate: 90.676, prtcptCnum: 65 },
+    { bidNtceNo: 'R26BK01357515', bidNtceOrd: '000', bidNtceNm: '동화면 두실소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-03-05 11:00', bssamt: 185560000, plnprc: 185166650, winAmt: 167327890, sucsfbidRate: 90.366, prtcptCnum: 63 },
+    { bidNtceNo: 'R26BK01287580', bidNtceOrd: '000', bidNtceNm: '동화면 축내소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-28 11:00', bssamt: 354530000, plnprc: 354336800, winAmt: 320046531, sucsfbidRate: 90.323, prtcptCnum: 1244 },
+    { bidNtceNo: 'R26BK01282456', bidNtceOrd: '000', bidNtceNm: '서삼면 금계소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-23 11:00', bssamt: 179046000, plnprc: 180404150, winAmt: 163080600, sucsfbidRate: 90.397, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01282288', bidNtceOrd: '000', bidNtceNm: '동화면 부산소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-23 11:00', bssamt: 139594000, plnprc: 139409775, winAmt: 125900200, sucsfbidRate: 90.309, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01281930', bidNtceOrd: '000', bidNtceNm: '동화면 신덕소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-23 11:00', bssamt: 102049000, plnprc: 102113600, winAmt: 92243522, sucsfbidRate: 90.334, prtcptCnum: 67 },
+    { bidNtceNo: 'R26BK01281890', bidNtceOrd: '000', bidNtceNm: '삼서면 어랑소하천 재해복구사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-23 11:00', bssamt: 58310000, plnprc: 59231925, winAmt: 56980000, sucsfbidRate: 96.198, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01279174', bidNtceOrd: '000', bidNtceNm: '남면 회룡, 신평소하천 재해복구사업 (재입찰)', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-22 17:30', bssamt: 126183000, plnprc: 125751200, winAmt: 113554700, sucsfbidRate: 90.301, prtcptCnum: 60 },
+    { bidNtceNo: 'R26BK01278916', bidNtceOrd: '000', bidNtceNm: '남면 서촌소하천 제방정비사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-22 11:00', bssamt: 36485000, plnprc: 36489800, winAmt: 32952400, sucsfbidRate: 90.306, prtcptCnum: 64 },
+    { bidNtceNo: 'R26BK01277161', bidNtceOrd: '000', bidNtceNm: '황룡면 더굴암소하천 재해복구사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-21 11:00', bssamt: 39158000, plnprc: 39143475, winAmt: 35338600, sucsfbidRate: 90.28, prtcptCnum: 66 },
+    { bidNtceNo: 'R26BK01275245', bidNtceOrd: '000', bidNtceNm: '동화면 환교소하천 재해복구사업', dminsttNm: '전라남도 장성군', rlOpengDt: '2026-01-21 11:00', bssamt: 33406000, plnprc: 33667600, winAmt: 30404400, sucsfbidRate: 90.308, prtcptCnum: 66 }
+  ];
+
+  /** 내장 장성군 표본 67건 (복사본) */
+  function getBuiltinJangseongAwards() {
+    return BUILTIN_JANGSEONG_AWARDS.map(function (r) { return Object.assign({}, r); });
+  }
+
+  /**
+   * 사정률 표본 레코드 병합 (v1.1.0) — bidNtceNo(noticeNo) 기준 중복 제거.
+   *  - base: 내장 67건·기존 표본, extra: 새로 조회한 G2B API 결과·업로드 엑셀
+   *  - extra 의 유효한 레코드가 같은 공고(base)를 덮어쓴다. extra 가 무효(예정가격 없음 등)면 base 유지.
+   * 반환: normalizeAgencyRateRecord 형식의 레코드 배열
+   */
+  function mergeAgencyRecords(base, extra) {
+    const byKey = {};
+    const order = [];
+    const preserve = (prev, next) => {
+      // 새 레코드에 낙찰금액·낙찰률·참여업체수·공고명이 빈 채로 덮어쓰지 않고 기존 값 유지
+      if (next.awardAmount === null && prev.awardAmount !== null) {
+        next.awardAmount = prev.awardAmount;
+        next.awardRateBase = next.bssamt ? round3(prev.awardAmount / next.bssamt * 100) : prev.awardRateBase;
+      }
+      if (next.awardRate === null && prev.awardRate !== null) next.awardRate = prev.awardRate;
+      if (next.prtcptCnum === null && prev.prtcptCnum !== null) next.prtcptCnum = prev.prtcptCnum;
+      if ((!next.name || next.name === '(공고명 없음)') && prev.name && prev.name !== '(공고명 없음)') next.name = prev.name;
+      if (!next.agency && prev.agency) next.agency = prev.agency;
+      if (!next.openDate && prev.openDate) next.openDate = prev.openDate;
+      return next;
+    };
+    const put = (rec, override) => {
+      if (!rec) return;
+      const norm = normalizeAgencyRateRecord(rec);
+      const key = norm.noticeNo ? 'no:' + norm.noticeNo : ('idx:' + order.length);
+      if (!Object.prototype.hasOwnProperty.call(byKey, key)) {
+        order.push(key);
+        byKey[key] = norm;
+        return;
+      }
+      if (override && (norm.valid || !byKey[key].valid)) byKey[key] = preserve(byKey[key], Object.assign({}, norm));
+      else if (!byKey[key].valid && norm.valid) byKey[key] = preserve(byKey[key], Object.assign({}, norm));
+    };
+    (Array.isArray(base) ? base : []).forEach((r) => put(r, false));
+    (Array.isArray(extra) ? extra : []).forEach((r) => put(r, true));
+    return order.map((k) => byKey[k]);
   }
 
   /* ---------------------------------------------------------
@@ -1177,6 +1310,125 @@
       });
     }
 
+    return result;
+  }
+
+  /* ---------------------------------------------------------
+     7-1. 아이건설넷 낙찰정보 엑셀 → 사정률 표본 (v1.1.0)
+     헤더에 '기초금액' · '예정가격' · '예정가격사정률'이 함께 있으면 낙찰정보 엑셀로 자동 판별한다.
+     아이건설넷의 '예정가격사정률'은 기준(100%) 대비 편차(%) 표기이므로 계산에 쓰지 않고
+     사정률은 예정가격(plnprc) ÷ 기초금액(bssamt) × 100 으로, 낙찰률(sucsfbidRate)은
+     1순위금액(winAmt) ÷ 예정가격(plnprc) × 100 으로 계산해 normalizeAgencyRateRecord 형식으로 돌려준다.
+     --------------------------------------------------------- */
+  const AWARD_COL_DEFS = [
+    { key: 'no', words: ['번호'] },
+    { key: 'name', words: ['공사명', '공고명', '건명'] },
+    { key: 'noticeNo', words: ['공고번호'] },
+    { key: 'category', words: ['종목', '대업종'] },
+    { key: 'agency', words: ['발주처', '수요기관', '발주기관'] },
+    { key: 'region', words: ['지역'] },
+    { key: 'bssamt', words: ['기초금액'] },
+    { key: 'presmpt', words: ['추정가격'] },
+    { key: 'plnprc', words: ['예정가격'] },
+    { key: 'rateDeviation', words: ['예정가격사정률'] },
+    { key: 'winAmt', words: ['1순위금액', '낙찰금액'] },
+    { key: 'winnerRateDev', words: ['1순위사정률'] },
+    { key: 'winner', words: ['1순위업체'] },
+    { key: 'prtcptCnum', words: ['참여업체수'] },
+    { key: 'openDate', words: ['개찰일', '개찰일시'] }
+  ];
+
+  function mapAwardColumns(headerRow) {
+    const norm = (Array.isArray(headerRow) ? headerRow : []).map(normalizeHeaderText);
+    const map = {};
+    const used = new Set();
+    AWARD_COL_DEFS.forEach((def) => {
+      for (const w of def.words) {
+        const wn = normalizeHeaderText(w);
+        if (!wn) continue;
+        // exact match first so '예정가격' does not take '예정가격사정률'
+        const idx = norm.findIndex((h, i) => h === wn && !used.has(i));
+        if (idx >= 0) { map[def.key] = idx; used.add(idx); return; }
+      }
+    });
+    return map;
+  }
+
+  function isAwardExcelHeaderRow(row) {
+    const m = mapAwardColumns(row);
+    return m.bssamt !== undefined && m.plnprc !== undefined && m.rateDeviation !== undefined;
+  }
+
+  function parseAwardExcelRows(rows) {
+    const result = {
+      detected: false, headerIndex: -1, columns: {}, headerNames: [],
+      records: [], total: 0, skipped: 0, warnings: []
+    };
+    if (!Array.isArray(rows) || !rows.length) return result;
+    let headerIndex = -1;
+    const scan = Math.min(rows.length, 30);
+    for (let i = 0; i < scan; i++) {
+      if (isAwardExcelHeaderRow(rows[i])) { headerIndex = i; break; }
+    }
+    if (headerIndex < 0) return result;
+    result.detected = true;
+    result.headerIndex = headerIndex;
+    const headerRow = rows[headerIndex] || [];
+    result.headerNames = headerRow.map((v) => String(v === null || v === undefined ? '' : v).trim());
+    const map = mapAwardColumns(headerRow);
+    result.columns = map;
+    const headerNameNorm = normalizeHeaderText(map.name !== undefined ? headerRow[map.name] : '');
+    const unitHint = (key) => (map[key] !== undefined ? unitHintFromHeader(headerRow[map[key]]) : 1);
+    const bssHint = unitHint('bssamt');
+    const plnHint = unitHint('plnprc');
+    const winHint = unitHint('winAmt');
+
+    for (let r = headerIndex + 1; r < rows.length; r++) {
+      const row = rows[r] || [];
+      if (!row.some((v) => String(v === null || v === undefined ? '' : v).trim() !== '')) continue;
+      const cell = (key) => (map[key] === undefined ? '' : row[map[key]]);
+      const rawName = cell('name');
+      const name = String(rawName === null || rawName === undefined ? '' : rawName).trim();
+      if (headerNameNorm && normalizeHeaderText(name) === headerNameNorm) continue;
+      const summaryCell = row.some((v) => /^(합계|총계|소계|총합계|합계액|계)$/.test(String(v === null || v === undefined ? '' : v).trim()));
+      if (summaryCell) { result.skipped++; continue; }
+      const noticeFull = String(cell('noticeNo') === null || cell('noticeNo') === undefined ? '' : cell('noticeNo')).trim();
+      if (!noticeFull && !name) { result.skipped++; continue; }
+      result.total += 1;
+
+      let bidNtceNo = noticeFull;
+      let bidNtceOrd = '';
+      const parts = noticeFull.split('-');
+      if (parts.length > 1 && /^\d{1,3}$/.test(parts[parts.length - 1])) {
+        bidNtceOrd = parts.pop().padStart(3, '0');
+        bidNtceNo = parts.join('-');
+      }
+      const bss = parseAmount(cell('bssamt'), bssHint);
+      const pln = parseAmount(cell('plnprc'), plnHint);
+      const win = parseAmount(cell('winAmt'), winHint);
+      const pc = parseAmount(cell('prtcptCnum'), 1);
+      const open = parseDate(cell('openDate'));
+      const openIso = open ? (open.time ? open.date + ' ' + open.time : open.date) : String(cell('openDate') === null || cell('openDate') === undefined ? '' : cell('openDate')).trim();
+      const awardRate = (win && win > 0 && pln && pln > 0) ? round3(win / pln * 100) : null;
+      const agency = String(cell('agency') === null || cell('agency') === undefined ? '' : cell('agency')).trim();
+
+      const raw = {
+        bidNtceNo: bidNtceNo,
+        bidNtceOrd: bidNtceOrd,
+        bidNtceNm: name,
+        dminsttNm: agency,
+        rlOpengDt: openIso,
+        bssamt: bss,
+        plnprc: pln,
+        winAmt: win,
+        sucsfbidAmt: win,
+        sucsfbidRate: awardRate,
+        prtcptCnum: pc
+      };
+      const norm = normalizeAgencyRateRecord(raw);
+      result.records.push(Object.assign({}, raw, norm, { winAmt: win, sucsfbidRate: awardRate }));
+    }
+    if (!result.records.length) result.warnings.push('낙찰정보 엑셀로 보이지만 읽을 수 있는 낙찰 행이 없습니다.');
     return result;
   }
 
@@ -1580,6 +1832,13 @@
     buildNotices,
     mapColumns,
     normalizeHeaderText,
+    parseAwardExcelRows,
+    mapAwardColumns,
+    isAwardExcelHeaderRow,
+    BUILTIN_JANGSEONG_AWARDS,
+    BUILTIN_JANGSEONG_AWARDS_INFO,
+    getBuiltinJangseongAwards,
+    mergeAgencyRecords,
     mapApiNotice,
     extractItems,
     extractTotalCount,

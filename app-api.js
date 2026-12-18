@@ -1046,6 +1046,36 @@
   }
 
   /**
+   * v1.1.0: 내장 장성군 기준 표본(baseRecords)을 API 결과와 bidNtceNo 기준으로 병합한다.
+   *  - API 결과가 같은 공고를 덮어쓰고, 겹치지 않는 기준 표본(내장 67건·업로드 표본)은 그대로 유지한다.
+   *  - 기준 표본이 있으면 G2B API가 0건을 돌려주더라도 표본은 사라지지 않는다.
+   */
+  function mergeAgencyStatsWithBaseline(payload, baseRecords, baseLabel) {
+    const baseList = Array.isArray(baseRecords) ? baseRecords : [];
+    if (!baseList.length) return payload;
+    const extra = Array.isArray(payload.records) ? payload.records : [];
+    const baseNorm = CORE.mergeAgencyRecords(baseList, []);
+    const baseCount = baseNorm.filter((r) => r.valid).length;
+    const baseKeys = {};
+    baseNorm.forEach((b) => { if (b.noticeNo) baseKeys[b.noticeNo] = true; });
+    const extraNorm = extra.map((r) => CORE.normalizeAgencyRateRecord(r));
+    const extraValidCount = extraNorm.filter((r) => r.valid).length;
+    const newCount = extraNorm.filter((r) => r.valid && r.noticeNo && !baseKeys[r.noticeNo]).length;
+    const combined = CORE.mergeAgencyRecords(baseNorm, extra);
+    const analysis = CORE.analyzeAgencyRates(combined, { maxRecent: 10 });
+    const wasMerged = payload.hasBaseline === true;
+    return Object.assign({}, payload, {
+      records: combined,
+      analysis: analysis,
+      baselineCount: baseCount,
+      baselineLabel: baseLabel || payload.baselineLabel || '',
+      hasBaseline: baseCount > 0,
+      newRecordCount: wasMerged ? (Number(payload.newRecordCount) || 0) : newCount,
+      apiRecordCount: wasMerged ? (Number(payload.apiRecordCount) || 0) : extraValidCount
+    });
+  }
+
+  /**
    * fetchAgencyAssessmentStats(serviceKey, agencyName = '장성군', { days = 28, ... })
    *  최근 28일(7일×4구간) 발주처 낙찰현황을 조회해 최근 건마다 예비가격상세(plnprc/bssamt)를 붙이고
    *  사정률(예정가격/기초금액) 통계와 추천 사정률(analyzeAgencyRates)을 돌려준다.
@@ -1069,11 +1099,15 @@
     const expandDays = opts.expandDays !== false; // 기본: 14일 폴백도 0건이면 56일까지 확장
     const nowMs = opts.now ? new Date(opts.now).getTime() : Date.now();
     const now = new Date(isFinite(nowMs) ? nowMs : Date.now());
+    // v1.1.0: 내장 장성군 기준 표본(67건) · 기존 업로드 표본 — G2B API 결과와 병합해 유지한다
+    const baseRecordsInput = Array.isArray(opts.baseRecords) ? opts.baseRecords : [];
+    const baseLabel = String(opts.baseLabel || '');
 
     if (!opts.force) {
       const hit = readAgencyStats(agency, days);
       if (hit && hit.fresh && !isZeroSamplePayload(hit.payload)) {
-        return Object.assign({}, hit.payload, { cached: true, fetchedAt: hit.at });
+        const cachedPayload = Object.assign({}, hit.payload, { cached: true, fetchedAt: hit.at });
+        return mergeAgencyStatsWithBaseline(cachedPayload, baseRecordsInput, baseLabel);
       }
     }
     if (!serviceKey) {
@@ -1485,7 +1519,7 @@
     const analysis = CORE.analyzeAgencyRates(mergedRecords, { maxRecent: 10 });
     const periodStart = new Date(now.getTime() - effectiveDays * 86400000);
 
-    const payload = {
+    const apiPayload = {
       ok: true,
       agency: agency,
       days: effectiveDays,
@@ -1509,11 +1543,14 @@
       aborted: aborted,
       abortReason: abortReason,
       errors: errors.slice(0, 10),
+      updatedBy: 'api',
       cached: false,
       fetchedAt: Date.now()
     };
+    // v1.1.0: 기준 표본(내장 67건·업로드 표본)과 병합 — G2B 신규 0건이어도 기준 표본 유지
+    const payload = mergeAgencyStatsWithBaseline(apiPayload, baseRecordsInput, baseLabel);
     // 표본 0건 결과는 캐시하지 않는다 (12시간 동안 0건으로 고정되는 것을 막는다)
-    if (opts.cache !== false && analysis.count > 0) {
+    if (opts.cache !== false && payload.analysis.count > 0) {
       const map = readAgencyStatsCache();
       map[agencyStatsCacheKey(agency, days)] = { at: Date.now(), payload: payload };
       writeAgencyStatsCache(map);
@@ -1550,6 +1587,7 @@
     fetchAValue,
     fetchResult,
     fetchAgencyAssessmentStats,
+    mergeAgencyStatsWithBaseline,
     readAgencyStats,
     readAgencyStatsCache,
     writeAgencyStatsCache,

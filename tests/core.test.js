@@ -889,5 +889,174 @@ check('v1.0.10: 지역제한 정보가 없는 공고는 지역·발주처로 판
   assert.equal(CORE.mapApiNotice({ bidNtceNo: 'R1', bidNtceNm: '테스트' }).jangseongOk, null);
 });
 
+/* ---------- v1.1.0: 내장 장성군 실제 낙찰 67건 · 낙찰정보 엑셀 ---------- */
+
+check('v1.1.0: 내장 장성군 실제 낙찰 67건 — 필드·건수·기준일', () => {
+  assert.equal(Array.isArray(CORE.BUILTIN_JANGSEONG_AWARDS), true);
+  assert.equal(CORE.BUILTIN_JANGSEONG_AWARDS.length, 67);
+  assert.equal(CORE.BUILTIN_JANGSEONG_AWARDS_INFO.count, 67);
+  assert.equal(CORE.BUILTIN_JANGSEONG_AWARDS_INFO.asOf, '2026-12-18');
+  assert.equal(CORE.BUILTIN_JANGSEONG_AWARDS_INFO.label, '2026년 장성군 철콘 실제 개찰 67건 · 2026-12-18 기준');
+  const first = CORE.getBuiltinJangseongAwards()[0];
+  assert.equal(first.bidNtceNo, 'R26BK01903002');
+  assert.equal(first.bidNtceOrd, '000');
+  assert.equal(first.bidNtceNm, '북하면 용두리 궐전마을 농로포장공사');
+  assert.equal(first.dminsttNm, '전남광주통합특별시 장성군');
+  assert.equal(first.rlOpengDt, '2026-12-18 11:00');
+  assert.equal(first.bssamt, 38250000);
+  assert.equal(first.plnprc, 38885950);
+  assert.equal(first.winAmt, 37900000);
+  assert.equal(first.sucsfbidRate, 97.465);
+  assert.equal(first.prtcptCnum, 65);
+  // 복사본을 돌려줘야 내장 데이터가 바뀌지 않는다
+  const copy = CORE.getBuiltinJangseongAwards();
+  copy[0].bssamt = 1;
+  assert.equal(CORE.BUILTIN_JANGSEONG_AWARDS[0].bssamt, 38250000);
+});
+
+check('v1.1.0: 내장 67건 사정률 분석 — 평균·중앙값·추천·낙찰률', () => {
+  const a = CORE.analyzeAgencyRates(CORE.BUILTIN_JANGSEONG_AWARDS, { maxRecent: 10 });
+  assert.equal(a.count, 67);
+  assert.equal(a.excluded, 0);
+  assert.equal(a.total, 67);
+  assert.equal(a.mean, 99.835);
+  assert.equal(a.median, 99.745);
+  assert.equal(a.min, 97.95);
+  assert.equal(a.max, 101.663);
+  assert.equal(a.stddev, 0.79);
+  assert.equal(a.recommendedRate, 99.807);
+  assert.equal(a.awardRateMean, 90.649);
+  assert.equal(a.awardRateMedian, 90.334);
+  assert.equal(a.awardRateBaseMean, 90.505);
+  assert.equal(a.awardRateBaseMedian, 90.073);
+  assert.equal(a.recent.length, 10);
+  assert.equal(a.recent[0].noticeNo, 'R26BK01903002');
+  assert.equal(a.recent[0].openDate, '2026-12-18 11:00');
+  assert.equal(a.recent[0].assessmentRate, 101.663);
+  assert.equal(a.recent[0].awardRate, 97.465);
+  // 추천 투찰 예정 금액도 바로 산출된다
+  const rec = CORE.calcRecommendedBid({ bssamt: 38250000, aValue: 0, lwltRate: 87.745, targetAssessmentRate: a.recommendedRate });
+  assert.equal(rec.ok, true);
+  assert.equal(rec.estimatedPlnprc, 38176178);
+  assert.equal(rec.bidAmount, 33497688);
+});
+
+check('v1.1.0: normalizeAgencyRateRecord — winAmt(1순위금액)·낙찰률 지원', () => {
+  const r = CORE.normalizeAgencyRateRecord({
+    bidNtceNo: 'R26BK01903002', bidNtceOrd: '000', bidNtceNm: '북하면 용두리 궐전마을 농로포장공사',
+    dminsttNm: '전남광주통합특별시 장성군', rlOpengDt: '2026-12-18 11:00',
+    bssamt: 38250000, plnprc: 38885950, winAmt: 37900000, prtcptCnum: 65
+  });
+  assert.equal(r.assessmentRate, 101.663);
+  assert.equal(r.awardAmount, 37900000);
+  assert.equal(r.awardRate, 97.465); // 낙찰률 = 1순위금액 ÷ 예정가격 × 100
+  assert.equal(r.awardRateBase, 99.085);
+  assert.equal(r.valid, true);
+});
+
+check('v1.1.0: parseAwardExcelRows — 아이건설넷 낙찰정보 엑셀 자동 판별·67건 파싱', () => {
+  const fx = require('./fixtures/jangseong-awards-2026.rows.json');
+  const p = CORE.parseAwardExcelRows(fx.sheetRows);
+  assert.equal(p.detected, true);
+  assert.equal(p.headerIndex, 1); // 첫 줄 안내문 아래 2행이 헤더
+  assert.equal(p.total, 67);
+  assert.equal(p.records.length, 67);
+  assert.equal(p.skipped, 0);
+  const first = p.records[0];
+  assert.equal(first.bidNtceNo, 'R26BK01903002');
+  assert.equal(first.bidNtceOrd, '000');
+  assert.equal(first.bidNtceNm, '북하면 용두리 궐전마을 농로포장공사');
+  assert.equal(first.dminsttNm, '전남광주통합특별시 장성군');
+  assert.equal(first.rlOpengDt, '2026-12-18 11:00'); // 엑셀 시리얼 날짜를 날짜 문자열로
+  assert.equal(first.bssamt, 38250000);
+  assert.equal(first.plnprc, 38885950); // 문자열 '38,885,950'
+  assert.equal(first.winAmt, 37900000); // 문자열 '37,900,000'
+  assert.equal(first.sucsfbidRate, 97.465); // winAmt / plnprc × 100 (예정가격사정률 편차 열 사용 안 함)
+  assert.equal(first.assessmentRate, 101.663); // plnprc / bssamt × 100 = 100 + 1.66261
+  assert.equal(first.valid, true);
+  // 참여업체수 '1,278' 같은 콤마 문자열도 숫자로
+  const big = p.records.filter((r) => r.bidNtceNo === 'R26BK01361866')[0];
+  assert.equal(big.prtcptCnum, 1278);
+  assert.equal(big.bssamt, 352650000);
+  assert.equal(big.plnprc, 350498025);
+  assert.equal(big.winAmt, 316718700);
+  assert.equal(big.sucsfbidRate, CORE.round3(big.winAmt / big.plnprc * 100));
+  assert.equal(big.rlOpengDt, '2026-03-05 11:00');
+  // 파싱 결과 67건이 내장 67건과 모두 일치
+  p.records.forEach((r, i) => {
+    const b = CORE.BUILTIN_JANGSEONG_AWARDS[i];
+    assert.equal(r.bidNtceNo, b.bidNtceNo);
+    assert.equal(r.bidNtceNm, b.bidNtceNm);
+    assert.equal(r.dminsttNm, b.dminsttNm);
+    assert.equal(r.rlOpengDt, b.rlOpengDt);
+    assert.equal(r.bssamt, b.bssamt);
+    assert.equal(r.plnprc, b.plnprc);
+    assert.equal(r.winAmt, b.winAmt);
+    assert.equal(r.sucsfbidRate, b.sucsfbidRate);
+    assert.equal(r.prtcptCnum, b.prtcptCnum);
+  });
+  const a = CORE.analyzeAgencyRates(p.records, { maxRecent: 10 });
+  assert.equal(a.count, 67);
+  assert.equal(a.recommendedRate, 99.807);
+  assert.equal(a.awardRateMean, 90.649);
+});
+
+check('v1.1.0: parseAwardExcelRows — 낙찰정보가 아닌 표는 detected=false, 합계 행은 건너뜀', () => {
+  const noticeRows = [
+    ['공고명', '공고번호', '기초금액', '마감일시', '발주처'],
+    ['장성군 농로 정비공사', 'R26BK1-000', '100,000,000', '2026-12-20 10:00', '장성군']
+  ];
+  const p1 = CORE.parseAwardExcelRows(noticeRows);
+  assert.equal(p1.detected, false);
+  assert.equal(p1.records.length, 0);
+  // 기초금액이 빠지면 낙찰정보로 보지 않는다
+  const p2 = CORE.parseAwardExcelRows([['공사명', '예정가격', '예정가격사정률'], ['공사', '100,000,000', '1.0']]);
+  assert.equal(p2.detected, false);
+  // 헤더 + 데이터 1건 + 합계 행
+  const rows = [
+    ['공사명', '공고번호', '기초금액', '예정가격', '예정가격사정률', '1순위금액', '참여업체수', '개찰일'],
+    ['공사 A', 'R26BK00000001-000', '100,000,000', '101,000,000', '1.0', '90,000,000', '3', '2026-12-01 11:00'],
+    ['합계', '', '', '', '', '', '', '']
+  ];
+  const p3 = CORE.parseAwardExcelRows(rows);
+  assert.equal(p3.detected, true);
+  assert.equal(p3.records.length, 1);
+  assert.equal(p3.skipped, 1);
+  assert.equal(p3.records[0].bidNtceNo, 'R26BK00000001');
+  assert.equal(p3.records[0].assessmentRate, 101);
+  assert.equal(p3.records[0].sucsfbidRate, 89.109); // 90,000,000 / 101,000,000 × 100
+  assert.equal(p3.records[0].prtcptCnum, 3);
+});
+
+check('v1.1.0: mergeAgencyRecords — bidNtceNo 기준 병합·새 표본 추가·낙찰 정보 보존', () => {
+  const builtin = CORE.getBuiltinJangseongAwards();
+  const firstNo = builtin[0].bidNtceNo;
+  // 같은 공고를 새 값으로 덮어쓴다
+  const newer = [{ bidNtceNo: firstNo, bidNtceOrd: '000', bidNtceNm: '북하면 용두리 궐전마을 농로포장공사', dminsttNm: '장성군', rlOpengDt: '2026-12-18 11:00', bssamt: 38250000, plnprc: 38800000, winAmt: 37800000, sucsfbidRate: CORE.round3(37800000 / 38800000 * 100), prtcptCnum: 70 }];
+  const m = CORE.mergeAgencyRecords(builtin, newer);
+  assert.equal(m.length, 67);
+  const mFirst = m.filter((r) => r.noticeNo === firstNo)[0];
+  assert.equal(mFirst.plnprc, 38800000);
+  assert.equal(mFirst.prtcptCnum, 70);
+  // 겹치지 않는 새 공고는 추가된다
+  const extra = [{ bidNtceNo: 'R26BK99999999', bidNtceNm: '신규 공사', dminsttNm: '장성군', rlOpengDt: '2026-12-19 11:00', bssamt: 100000000, plnprc: 100500000, winAmt: 90000000, prtcptCnum: 5 }];
+  const m2 = CORE.mergeAgencyRecords(builtin, extra);
+  assert.equal(m2.length, 68);
+  const addedRec = m2.filter((r) => r.noticeNo === 'R26BK99999999')[0];
+  assert.equal(addedRec.awardRate, 89.552); // 90,000,000 / 100,500,000 × 100
+  assert.equal(addedRec.valid, true);
+  // 무효 레코드(예정가격 없음)는 기존 유효 레코드를 덮어쓰지 않는다
+  const bad = [{ bidNtceNo: firstNo, bidNtceNm: '북하면 용두리 궐전마을 농로포장공사' }];
+  const m3 = CORE.mergeAgencyRecords(builtin, bad);
+  assert.equal(m3.length, 67);
+  assert.equal(m3.filter((r) => r.noticeNo === firstNo)[0].plnprc, 38885950);
+  // 새 레코드에 낙찰금액이 비어 있으면 기존 낙찰금액·낙찰률을 유지한다
+  const noAward = [{ bidNtceNo: firstNo, bidNtceNm: '북하면 용두리 궐전마을 농로포장공사', rlOpengDt: '2026-12-18 11:00', bssamt: 38250000, plnprc: 38800000 }];
+  const r4 = CORE.mergeAgencyRecords(builtin, noAward).filter((r) => r.noticeNo === firstNo)[0];
+  assert.equal(r4.plnprc, 38800000);
+  assert.equal(r4.awardAmount, 37900000);
+  assert.equal(r4.awardRate, 97.465);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (typeof process !== 'undefined') process.exitCode = failed ? 1 : 0;
