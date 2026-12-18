@@ -19,10 +19,10 @@
 ## 1. 나라장터 OpenAPI 연결
 
 1. <https://www.data.go.kr> 회원가입 → 아래 두 서비스를 각각 **활용신청**(자동 승인)
-   - **조달청_나라장터 입찰공고정보서비스**
-     - `getBidPblancListInfoCnstwk` — 공사 입찰공고 목록
-     - `getBidPblancListInfoCnstwkBsisAmount` — 공사 기초금액
-     - `getBidPblancListBidPrceCalclAInfo` — 입찰가격산식 A값 항목
+   - **조달청_나라장터 입찰공고정보서비스** (`ad/BidPublicInfoService02/`)
+     - `getBidPblancListInfoCnstwk02` — 공사 입찰공고 목록
+     - `getBidPblancListInfoCnstwkBsisAmount02` — 공사 기초금액
+     - `getBidPblancListBidPrceCalclAInfo02` — 입찰가격산식 A값 항목
    - **조달청_나라장터 낙찰정보서비스**
      - `getOpengResultListInfoCnstwk` — 개찰결과(개찰업체·순위)
      - `getScsbidListSttusCnstwk` — 낙찰현황(낙찰업체·낙찰금액·낙찰률)
@@ -33,6 +33,7 @@
 - 키는 이 브라우저의 `localStorage` 에만 저장되고, 조회할 때 `apis.data.go.kr` 로만 전달됩니다.
 - 개발계정은 **하루 1,000회** 호출 제한이 있습니다. 앱 설정 화면에 오늘 호출 횟수가 표시됩니다.
 - 공사 목록 조회 기간은 API 정책상 **최대 7일**입니다(2026-11-10 정책 변경).
+- 새로 활용신청한 직후에는 서버 반영까지 10~30분 걸려 `등록되지 않은 ServiceKey(코드 30)` 가 나올 수 있습니다.
 
 ### CORS
 

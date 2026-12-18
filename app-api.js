@@ -10,7 +10,7 @@
   const CORE = root.BidCore;
   const HOST = 'https://apis.data.go.kr/1230000/';
   const SERVICES = {
-    bid: HOST + 'ad/BidPublicInfoService/',
+    bid: HOST + 'ad/BidPublicInfoService02/',
     award: HOST + 'as/ScsbidInfoService/'
   };
 
@@ -124,7 +124,7 @@
     '20': '서비스 접근이 거부되었습니다. 공공데이터포털에서 활용신청 승인 여부를 확인해 주세요.',
     '21': '일시적으로 사용할 수 없는 서비스입니다.',
     '22': '요청 제한을 초과했습니다. (개발계정 일 1,000회)',
-    '30': '등록되지 않은 ServiceKey 입니다. 키를 다시 확인해 주세요.',
+    '30': '등록되지 않은 ServiceKey 입니다. 키를 다시 확인해 주세요. (방금 새로 활용신청하셨다면 공공데이터포털 서버 반영에 10~30분 정도 걸릴 수 있어요)',
     '31': '기한이 만료된 ServiceKey 입니다.',
     '32': '등록되지 않은 IP 입니다.',
     '33': '서명되지 않은 호출입니다.',
@@ -188,7 +188,7 @@
   async function testKey(ctx) {
     const now = new Date();
     const begin = new Date(now.getTime() - 24 * 3600 * 1000);
-    const res = await request('bid', 'getBidPblancListInfoCnstwk', {
+    const res = await request('bid', 'getBidPblancListInfoCnstwk02', {
       pageNo: 1,
       numOfRows: 1,
       inqryDiv: 1,
@@ -217,7 +217,7 @@
     let totalCount = 0;
     let page = 1;
     while (page <= maxPages) {
-      const res = await request('bid', 'getBidPblancListInfoCnstwk', Object.assign({ pageNo: page }, paramsBase), options);
+      const res = await request('bid', 'getBidPblancListInfoCnstwk02', Object.assign({ pageNo: page }, paramsBase), options);
       totalCount = res.totalCount || totalCount;
       all.push.apply(all, res.items);
       if (typeof options.onProgress === 'function') {
@@ -280,7 +280,7 @@
   async function fetchBsisAmount(ctx, notice) {
     const k = noticeKey(notice);
     const w = windowAround(notice);
-    const res = await tryVariants('bid', 'getBidPblancListInfoCnstwkBsisAmount', [
+    const res = await tryVariants('bid', 'getBidPblancListInfoCnstwkBsisAmount02', [
       { pageNo: 1, numOfRows: 10, inqryDiv: 2, bidNtceNo: k.no, bidNtceOrd: k.ord },
       { pageNo: 1, numOfRows: 10, inqryDiv: 1, bidNtceNo: k.no, bidNtceOrd: k.ord, inqryBgnDt: w.bgn, inqryEndDt: w.end }
     ], ctx);
@@ -302,7 +302,7 @@
   async function fetchAValue(ctx, notice) {
     const k = noticeKey(notice);
     const w = windowAround(notice);
-    const res = await tryVariants('bid', 'getBidPblancListBidPrceCalclAInfo', [
+    const res = await tryVariants('bid', 'getBidPblancListBidPrceCalclAInfo02', [
       { pageNo: 1, numOfRows: 20, inqryDiv: 2, bidNtceNo: k.no, bidNtceOrd: k.ord },
       { pageNo: 1, numOfRows: 20, inqryDiv: 1, bidNtceNo: k.no, bidNtceOrd: k.ord, inqryBgnDt: w.bgn, inqryEndDt: w.end }
     ], ctx);
