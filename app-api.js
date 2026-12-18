@@ -198,12 +198,17 @@
     return { ok: true, totalCount: res.totalCount, message: '정상 연결되었습니다.' };
   }
 
-  /** 최근 N일 공사 입찰공고 목록 (등록일시 기준) */
+  /** 최근 N일 공사 입찰공고 목록 (등록일시 기준)
+   *  검색조건 조회 오퍼레이션(PPSSrch02)을 쓴다. 업종명(indstrytyNm)은 표기에 따라 0건이 될 수 있어
+   *  CORE.noticeQueryVariants 의 후보를 차례로 시도하고, 전부 비면 업종 조건 없이 조회한다.
+   *  (지역 파라미터로는 제한하지 않는다 — 발주처가 다른 지역이어도 현장이 전남인 공고가 있어서)
+   */
   async function fetchNotices(ctx) {
     const options = ctx || {};
     const days = Math.min(7, Math.max(1, Number(options.days) || 3));
     const numOfRows = Math.min(999, Number(options.numOfRows) || 500);
     const maxPages = Math.max(1, Number(options.maxPages) || 12);
+    const wantIndustry = !!options.wantIndustry;
     const now = new Date();
     const begin = new Date(now.getTime() - days * 86400000);
     const paramsBase = {
@@ -213,23 +218,69 @@
       inqryEndDt: CORE.toApiDateTime(now)
     };
 
-    const all = [];
-    let totalCount = 0;
+    const variants = CORE.noticeQueryVariants(paramsBase, wantIndustry);
+    const OP = 'getBidPblancListInfoCnstwkPPSSrch02';
+
+    let chosen = null;
+    let first = null;
+    const tried = [];
+    for (let i = 0; i < variants.length; i++) {
+      const v = variants[i];
+      let res;
+      try {
+        res = await request('bid', OP, Object.assign({ pageNo: 1 }, v.params), options);
+      } catch (e) {
+        // 키·한도·권한 오류는 재시도해도 같다
+        if (e.code === '30' || e.code === '31' || e.code === '22' || e.code === '20') throw e;
+        tried.push({ industry: v.industry, closeExcluded: v.closeExcluded, error: e.message });
+        await sleep(120);
+        continue;
+      }
+      if (res.items.length) {
+        chosen = v;
+        first = res;
+        tried.push({ industry: v.industry, closeExcluded: v.closeExcluded, items: res.items.length });
+        break;
+      }
+      tried.push({ industry: v.industry, closeExcluded: v.closeExcluded, items: 0 });
+      await sleep(120);
+    }
+
+    const meta = {
+      industryApplied: !!(chosen && chosen.industry),
+      industryName: chosen ? chosen.industry : '',
+      closeExcluded: !!(chosen && chosen.closeExcluded),
+      variantsTried: tried
+    };
+
+    if (!chosen || !first) {
+      return Object.assign({ items: [], totalCount: 0, pages: 1, mode: 'empty' }, meta);
+    }
+
+    const all = first.items.slice();
+    let totalCount = first.totalCount || 0;
     let page = 1;
-    while (page <= maxPages) {
-      const res = await request('bid', 'getBidPblancListInfoCnstwk02', Object.assign({ pageNo: page }, paramsBase), options);
+    if (typeof options.onProgress === 'function') {
+      options.onProgress({ page, totalCount, loaded: all.length });
+    }
+    while (page < maxPages) {
+      if (totalCount && all.length >= totalCount) break;
+      page += 1;
+      const res = await request('bid', OP, Object.assign({ pageNo: page }, chosen.params), options);
       totalCount = res.totalCount || totalCount;
       all.push.apply(all, res.items);
       if (typeof options.onProgress === 'function') {
         options.onProgress({ page, totalCount, loaded: all.length });
       }
+      // 한 페이지에 요청한 수보다 적게 와도 totalCount 가 남아 있으면 계속 받는다(서버 쪽 행 수 제한 대비)
       if (!res.items.length) break;
-      if (totalCount && all.length >= totalCount) break;
-      if (res.items.length < numOfRows) break;
-      page += 1;
       await sleep(120);
     }
-    return { items: all, totalCount: totalCount || all.length, pages: page };
+
+    const mode = meta.industryApplied
+      ? (meta.closeExcluded ? 'industry' : 'industry-all')
+      : (meta.closeExcluded ? 'all-open' : 'all');
+    return Object.assign({ items: all, totalCount: totalCount || all.length, pages: page, mode }, meta);
   }
 
   function windowAround(notice) {

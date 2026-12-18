@@ -106,6 +106,22 @@ check('분류: 철콘/지역', () => {
   assert.deepEqual(CORE.regionFlags('부산광역시'), { jangseong: false, gjjn: false });
 });
 
+check('분류: 전남 시·군명 · 전남광주 통합명칭', () => {
+  // 현장·지역제한이 시·군명만 있어도 광주·전남으로 본다
+  const counties = ['목포', '여수', '순천', '나주', '광양', '담양', '곡성', '구례', '고흥', '보성', '화순',
+    '장흥', '강진', '해남', '영암', '무안', '함평', '영광', '장성', '완도', '진도', '신안'];
+  counties.forEach((c) => {
+    assert.equal(CORE.regionFlags(c + '군').gjjn, true, c);
+  });
+  assert.deepEqual(CORE.regionFlags('전남광주통합특별시교육청'), { jangseong: false, gjjn: true });
+  assert.deepEqual(CORE.regionFlags('강진/고흥/곡성/광양/구례/나주'), { jangseong: false, gjjn: true });
+  // 다른 도는 걸러져야 한다
+  ['경상남도 창원시', '전북특별자치도 전주시', '충청남도 천안시', '경기도 성남시'].forEach((s) => {
+    assert.equal(CORE.regionFlags(s).gjjn, false, s);
+  });
+  assert.equal(CORE.regionFlags('경상남도 창원시').jangseong, false);
+});
+
 /* ---------- 계산 ---------- */
 check('계산: A값 없음', () => {
   const r = CORE.calcBid({ base: 1000000000, rate: 100, floorRate: 87.745, aValue: 0 });
@@ -223,6 +239,21 @@ check('정렬: 마감임박 · 금액', () => {
   assert.deepEqual(CORE.sortNotices(SAMPLE, 'amount').map((n) => n.id), ['2', '1', '3']);
 });
 
+check('필터: 현장·지역이 전남 시·군만 있어도 광주·전남', () => {
+  const list = [
+    { id: 'a', name: '국도19호선 모아(상) 곡선반경축소 개선공사', no: 'R26BK01903974-000', agency: '국토교통부 익산지방국토관리청 순천국토관리사무소', region: '전남광주', category: '토목공사업', price: 224857000, deadline: '2026-12-21 10:00', status: 'review' },
+    { id: 'b', name: '북서면 용두리 절천마을 농로포장공사', no: 'R26BK01903002-000', agency: '강진군', region: '', category: '', price: 38350000, deadline: '2026-12-22 10:00', status: 'review' },
+    { id: 'c', name: '대구 도시철도 보수공사', no: 'R26BK01000001-000', agency: '대구광역시', region: '대구광역시', category: '토목공사업', price: 100000000, deadline: '2026-12-23 10:00', status: 'review' }
+  ];
+  assert.equal(CORE.filterNotices(list, { region: 'gjjn' }).length, 2);
+  assert.equal(CORE.filterNotices(list, { region: 'jangseong' }).length, 0);
+});
+
+check('분류: joinUnique — 구분자 분해·중복 제거', () => {
+  assert.equal(CORE.joinUnique(['가, 나', '나', '다/라', '']), '가, 나, 다, 라');
+  assert.equal(CORE.joinUnique([null, undefined, '가']), '가');
+});
+
 check('이력 통계', () => {
   const stats = CORE.historyStats([
     { status: 'wait', rate: 100, amount: 100 },
@@ -264,6 +295,62 @@ check('API: 기초금액이 있으면 우선', () => {
   const n = CORE.mapApiNotice({ bidNtceNo: 'R1', bidNtceNm: 'x', bssamt: 500000000, presmptPrce: 520000000 });
   assert.equal(n.price, 500000000);
   assert.equal(n.priceType, '기초금액');
+});
+
+check('API: 업종·지역 필드 매핑(PPSSrch02)', () => {
+  const n = CORE.mapApiNotice({
+    bidNtceNo: 'R26BK01911993',
+    bidNtceOrd: '000',
+    bidNtceNm: '덕진초 특별교실 증축공사',
+    mainCnsttyNm: '건축공사업',
+    subsiCnsttyNm1: '철근ㆍ콘크리트공사업',
+    subsiCnsttyNm2: '건축공사업',
+    cnstrtsiteRgnNm: '전남광주',
+    prtcptLmtRgnNm: '전남광주',
+    indstrytyMfrcFldList: '철근ㆍ콘크리트공사업,건축공사업',
+    presmptPrce: 422810910
+  });
+  // 주공종 + 부대공종 + 면허/주력분야를 모두 담고, 중복은 한 번만
+  assert.equal(n.category, '건축공사업, 철근ㆍ콘크리트공사업');
+  assert.equal(n.region, '전남광주');
+  assert.equal(CORE.isReinforcedConcrete(n.category), true);
+});
+
+check('API: 지역 필드를 중복 없이 합친다', () => {
+  const n = CORE.mapApiNotice({
+    bidNtceNo: 'R2',
+    bidNtceNm: '농로포장공사',
+    cnstrtsiteRgnNm: '전라남도 강진군',
+    prtcptLmtRgnNm: '전라남도 강진군, 전라남도 고흥군',
+    cnstwkRgnNm: '강진/고흥'
+  });
+  assert.equal(n.region, '전라남도 강진군, 전라남도 고흥군, 강진, 고흥');
+  assert.deepEqual(CORE.regionFlags(n.region), { jangseong: false, gjjn: true });
+});
+
+check('API: 검색조건 후보 — 업종 후보 → 업종 없음(방어)', () => {
+  const base = { numOfRows: 500, inqryDiv: 1, inqryBgnDt: '202612110900', inqryEndDt: '202612180900' };
+  const v = CORE.noticeQueryVariants(base, true);
+  assert.ok(v.length >= 3);
+  assert.equal(v[0].industry, CORE.RC_INDUSTRY_NAMES[0]);
+  assert.equal(v[0].params.indstrytyNm, CORE.RC_INDUSTRY_NAMES[0]);
+  assert.equal(v[0].params.bidClseExcpYn, 'Y');
+  assert.ok(CORE.RC_INDUSTRY_NAMES.indexOf('철근ㆍ콘크리트공사업') >= 0);
+  assert.ok(CORE.RC_INDUSTRY_NAMES.indexOf('철근·콘크리트공사업') >= 0);
+  // 마지막 후보는 업종·마감제외 없이 전부 가져오기
+  const last = v[v.length - 1];
+  assert.equal(last.params.indstrytyNm, undefined);
+  assert.equal(last.params.bidClseExcpYn, undefined);
+  assert.equal(last.industry, '');
+  assert.equal(last.closeExcluded, false);
+  // 요청 파라미터가 그대로 보존되어야 한다
+  assert.equal(last.params.inqryBgnDt, '202612110900');
+  assert.equal(last.params.numOfRows, 500);
+
+  const v2 = CORE.noticeQueryVariants(base, false);
+  assert.equal(v2.length, 2);
+  assert.ok(v2.every((x) => x.params.indstrytyNm === undefined));
+  assert.equal(v2[0].params.bidClseExcpYn, 'Y');
 });
 
 check('API: 응답 items 추출', () => {

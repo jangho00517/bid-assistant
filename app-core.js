@@ -241,7 +241,10 @@
   }
 
   const JANGSEONG_RE = /장성/;
-  const GJ_JN_RE = /광주|전남|전라남도/;
+  // 광역 표기: 광주광역시 / 전라남도 / 전남광주통합특별시(2026 통합 명칭) 모두 포함
+  const GJ_JN_RE = /광주|전남|전라남도|전남광주/;
+  // 전남 22개 시·군 — 발주처가 익산지방국토관리청 등 다른 지역이어도 현장·공고명에 시·군명만 있는 경우를 잡는다
+  const JN_COUNTY_RE = /목포|여수|순천|나주|광양|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안/;
 
   /** 지역 문자열에서 광주·전남 / 장성 해당 여부 */
   function regionFlags(text) {
@@ -249,8 +252,37 @@
     const jangseong = JANGSEONG_RE.test(s);
     return {
       jangseong,
-      gjjn: GJ_JN_RE.test(s) || jangseong // 장성은 전남 소속이므로 포함
+      // 장성은 전남 소속이므로 포함. 시·군명만 있어도 광주·전남으로 본다.
+      gjjn: GJ_JN_RE.test(s) || jangseong || JN_COUNTY_RE.test(s)
     };
+  }
+
+  /**
+   * 나라장터 목록 API의 업종명 후보.
+   * 철근·콘크리트공사업은 표기(가운뎃점 종류)가 갈려서 서버 검색이 0건이 될 수 있으므로 차례로 시도한다.
+   */
+  const RC_INDUSTRY_NAMES = ['철근ㆍ콘크리트공사업', '철근·콘크리트공사업', '철근,콘크리트공사업'];
+
+  /**
+   * PPSSrch02(입찰공고 검색조건 조회) 파라미터 후보 목록.
+   * 앞에서부터 시도해 처음으로 결과가 있는 후보를 쓰고, 전부 0건이면 마지막(필터 없음) 후보로 조회한다.
+   * 반환: [{ params, industry, closeExcluded }]
+   *  - industry: 서버에 넘긴 업종명('' 이면 업종 조건 없음)
+   *  - closeExcluded: 입찰마감 제외(bidClseExcpYn=Y) 여부
+   */
+  function noticeQueryVariants(baseParams, wantIndustry) {
+    const base = Object.assign({}, baseParams || {});
+    delete base.indstrytyNm;
+    delete base.bidClseExcpYn;
+    const list = [];
+    if (wantIndustry) {
+      RC_INDUSTRY_NAMES.forEach((name) => {
+        list.push({ params: Object.assign({}, base, { indstrytyNm: name, bidClseExcpYn: 'Y' }), industry: name, closeExcluded: true });
+      });
+    }
+    list.push({ params: Object.assign({}, base, { bidClseExcpYn: 'Y' }), industry: '', closeExcluded: true });
+    list.push({ params: Object.assign({}, base), industry: '', closeExcluded: false });
+    return list;
   }
 
   function industryLabel(text) {
@@ -562,7 +594,31 @@
     return parseAmount(v, 1);
   }
 
-  /** 나라장터 입찰공고 item → 공고 */
+  /**
+   * 값들을 이어 붙이되 같은 항목은 한 번만 남긴다.
+   * "강진/고흥/곡성" 처럼 구분자가 섞인 값도 나눠서 중복을 없앤다.
+   */
+  function joinUnique(values) {
+    const seen = new Set();
+    const out = [];
+    (values || []).forEach((raw) => {
+      String(raw === null || raw === undefined ? '' : raw).split(/[,;/]/).forEach((part) => {
+        const p = part.trim();
+        if (!p) return;
+        const key = p.replace(/\s+/g, '');
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(p);
+      });
+    });
+    return out.join(', ');
+  }
+
+  /**
+   * 나라장터 입찰공고 item → 공고
+   * 목록 응답(PPSSrch02/Cnstwk02)에는 면허·지역제한 목록이 직접 오지 않으므로,
+   * 응답에 있을 수 있는 업종·지역 관련 필드를 최대한 모아 담는다.
+   */
   function mapApiNotice(it) {
     const no = String(pick(it, ['bidNtceNo']) || '').trim();
     const ordRaw = String(pick(it, ['bidNtceOrd']) || '').trim();
@@ -572,12 +628,29 @@
     const price = bss !== null ? bss : presmpt;
     const deadline = parseDate(pick(it, ['bidClseDt', 'bidClseDate', '입찰마감일시']));
     const openDate = parseDate(pick(it, ['opengDt', '개찰일시']));
-    const cat = [
+    const cat = joinUnique([
       pick(it, ['mainCnsttyNm']),
       pick(it, ['subsiCnsttyNm1']),
-      pick(it, ['subsiCnsttyNm2'])
-    ].filter(Boolean).join(', ');
-    const region = String(pick(it, ['prtcptLmtRgnNm', 'rgnLmtNm', 'cnstwkRgnNm', '지역']) || '');
+      pick(it, ['subsiCnsttyNm2']),
+      pick(it, ['subsiCnsttyNm3']),
+      pick(it, ['subsiCnsttyNm4']),
+      pick(it, ['subsiCnsttyNm5']),
+      pick(it, ['subsiCnsttyNm6']),
+      pick(it, ['subsiCnsttyNm7']),
+      pick(it, ['subsiCnsttyNm8']),
+      pick(it, ['subsiCnsttyNm9']),
+      pick(it, ['indstrytyNm']),
+      pick(it, ['indstrytyMfrcFldNm']),
+      pick(it, ['indstrytyMfrcFldList'])
+    ]);
+    const region = joinUnique([
+      pick(it, ['cnstrtsiteRgnNm']),
+      pick(it, ['prtcptPsblRgnNm']),
+      pick(it, ['prtcptLmtRgnNm']),
+      pick(it, ['rgnLmtNm']),
+      pick(it, ['cnstwkRgnNm']),
+      pick(it, ['지역'])
+    ]);
     const agency = String(pick(it, ['dminsttNm', 'ntceInsttNm', '발주처']) || '');
     const method = [
       pick(it, ['cntrctCnclsMthdNm']),
@@ -761,6 +834,9 @@
     isReinforcedConcrete,
     regionFlags,
     industryLabel,
+    RC_INDUSTRY_NAMES,
+    noticeQueryVariants,
+    joinUnique,
     calcBid,
     rateTable,
     applyRounding,

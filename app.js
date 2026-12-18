@@ -7,7 +7,7 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.4';
+  const APP_VERSION = '1.0.5';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -820,24 +820,34 @@
     setBusy(btn, true, '불러오는 중…');
     apiStatus('나라장터에서 공사 공고를 불러오는 중입니다…');
     try {
+      const wantRc = $('#apiFilterRc').checked;
+      const wantRgn = $('#apiFilterRgn').checked;
       const res = await API.fetchNotices({
         key: key,
         proxy: getProxy(),
         days: apiDays,
+        wantIndustry: wantRc,
         onProgress: (p) => apiStatus('불러오는 중… ' + p.loaded + (p.totalCount ? ' / ' + p.totalCount : '') + '건')
       });
       const mapped = res.items.map(CORE.mapApiNotice).filter((n) => n.name && n.name !== '(공고명 없음)');
-      const wantRc = $('#apiFilterRc').checked;
-      const wantRgn = $('#apiFilterRgn').checked;
+      const industryApplied = !!res.industryApplied;
+      // 업종: indstrytyNm 으로 서버에서 걸러 온 경우에는 다시 거르지 않는다.
+      //       (목록 응답에는 참가가능 면허가 없어서, 다시 걸면 철콘 공고가 통째로 사라진다)
       const filtered = mapped.filter((n) => {
-        const text = [n.category, n.name, n.region, n.agency].join(' ');
-        if (wantRc && !CORE.isReinforcedConcrete(text)) return false;
+        const text = [n.region, n.agency, n.name, n.category].join(' ');
+        if (wantRc && !industryApplied && !CORE.isReinforcedConcrete(text)) return false;
         if (wantRgn && !CORE.regionFlags(text).gjjn) return false;
         return true;
       });
-      apiStatus('불러왔습니다 · 전체 ' + mapped.length + '건 / 조건 일치 ' + filtered.length + '건', 'ok');
+      const notes = [];
+      if (wantRc) notes.push(industryApplied ? '철콘 업종검색 적용' : '업종검색 안 됨 — 철콘 조건은 풀었습니다');
+      if (!res.closeExcluded) notes.push('마감 공고 포함');
+      apiStatus('불러왔습니다 · 전체 ' + mapped.length + '건 / 조건 일치 ' + filtered.length + '건' +
+        (notes.length ? ' · ' + notes.join(' · ') : ''), 'ok');
       apiReady();
-      showApiPreview(mapped, filtered, res.totalCount || mapped.length);
+      showApiPreview(mapped, filtered, res.totalCount || mapped.length, {
+        wantRc: wantRc, wantRgn: wantRgn, industryApplied: industryApplied, closeExcluded: !!res.closeExcluded
+      });
     } catch (e) {
       console.error(e);
       apiStatus(e.message || '불러오지 못했습니다.', 'error');
@@ -848,19 +858,28 @@
     }
   }
 
-  function showApiPreview(all, filtered, totalCount) {
+  function showApiPreview(all, filtered, totalCount, meta) {
+    const m = meta || {};
+    const cond = [];
+    if (m.wantRc) cond.push(m.industryApplied ? '철콘(업종검색)' : '철콘(목록에서 확인)');
+    if (m.wantRgn) cond.push('광주·전남');
     const sample = (filtered.length ? filtered : all).slice(0, 6);
     const listHtml = sample.map((n) =>
       '<li><span class="k">' + esc(n.name) + '</span><span class="v">' + esc(moneyText(n.price)) + '</span></li>').join('');
+    const hint = [];
+    if (!all.length) hint.push('조회된 공고가 없습니다. 기간을 늘리거나 마감 포함 여부를 확인해 보세요.');
+    if (m.wantRc && !m.industryApplied) hint.push('나라장터 업종검색이 되지 않아 철콘 조건 없이 받았습니다. 목록에서 업종을 확인해 주세요.');
+    if (m.wantRc && m.industryApplied) hint.push('목록에 면허 정보가 없는 공고는 ‘철근콘크리트만’을 해제하면 함께 보입니다.');
     openModal({
       title: '실시간 공고 불러오기',
       body:
         '<ul class="modal-list" style="margin-bottom:12px">' +
           '<li><span class="k">API 전체</span><span class="v">' + totalCount + '건</span></li>' +
           '<li><span class="k">받은 공고</span><span class="v">' + all.length + '건</span></li>' +
-          '<li><span class="k">조건 일치(철콘·광주전남)</span><span class="v">' + filtered.length + '건</span></li>' +
+          '<li><span class="k">조건 일치' + (cond.length ? '(' + esc(cond.join('·')) + ')' : '') + '</span><span class="v">' + filtered.length + '건</span></li>' +
         '</ul>' +
-        (sample.length ? '<p class="modal-note" style="margin-bottom:6px"><b>미리보기</b></p><ul class="modal-list">' + listHtml + '</ul>' : '<p class="modal-note">조건에 맞는 공고가 없습니다. 기간을 늘리거나 필터를 풀어 보세요.</p>'),
+        (sample.length ? '<p class="modal-note" style="margin-bottom:6px"><b>미리보기</b></p><ul class="modal-list">' + listHtml + '</ul>' : '') +
+        (hint.length ? '<p class="modal-note" style="margin-top:8px">' + esc(hint.join(' ')) + '</p>' : ''),
       actions:
         '<button class="btn" type="button" data-close>취소</button>' +
         '<button class="btn" type="button" id="pvAll"' + (all.length ? '' : ' disabled') + '>전체 ' + all.length + '건 추가</button>' +
