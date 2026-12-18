@@ -765,5 +765,46 @@ check('추천 투찰가: calcRecommendedBid 예정가격·올림·A값·시나�
   assert.equal(bad2.ok, false);
 });
 
+/* ---------- v1.0.9: 수요기관코드·명칭 힌트(raw) ---------- */
+
+check('API v1.0.9: mapApiNotice 가 수요기관·공고기관 코드와 명칭 raw 필드를 보존', () => {
+  const n = CORE.mapApiNotice({
+    bidNtceNo: 'R26BK01915200', bidNtceOrd: '000', bidNtceNm: '남면 녹진리 마산마을 옹벽 설치공사',
+    dminsttCd: '4680000', dminsttNm: '전남광주통합특별시 장성군',
+    ntceInsttCd: '4680000', ntceInsttNm: '전남광주통합특별시 장성군',
+    cnstrtsiteRgnNm: '전남광주', mainCnsttyNm: '철근ㆍ콘크리트공사업'
+  });
+  assert.equal(n.raw.dminsttCd, '4680000');
+  assert.equal(n.raw.dminsttNm, '전남광주통합특별시 장성군');
+  assert.equal(n.raw.ntceInsttCd, '4680000');
+  assert.equal(n.raw.ntceInsttNm, '전남광주통합특별시 장성군');
+  assert.equal(CORE.isJangseongNotice(n), true);
+  // 값이 없어도 raw 객체는 빈 문자열로 유지
+  const m = CORE.mapApiNotice({ bidNtceNo: 'R1', bidNtceNm: 'x' });
+  assert.deepEqual(m.raw, { dminsttCd: '', dminsttNm: '', ntceInsttCd: '', ntceInsttNm: '' });
+});
+
+check('v1.0.9: collectAgencyHints — dminsttCd 우선, 장성 무관 공고기관 코드 제외, 다른 지역 공고 무시', () => {
+  const notices = [
+    { name: '장성군 남면 옹벽 설치공사', agency: '전남광주통합특별시 장성군', region: '전남광주',
+      raw: { dminsttCd: '4680000', dminsttNm: '전남광주통합특별시 장성군', ntceInsttCd: '4680000', ntceInsttNm: '전남광주통합특별시 장성군' } },
+    // 공고명에만 장성이 있고 공고기관은 조달청 → 조달청 코드(1234567)는 빼야 한다
+    { name: '장성군 체육시설 보수공사', agency: '전라남도교육청', region: '전남광주',
+      raw: { dminsttCd: '4680000', dminsttNm: '전라남도 장성군', ntceInsttCd: '1234567', ntceInsttNm: '조달청' } },
+    // 다른 지역 공고는 무시
+    { name: '나주시 농로 정비공사', agency: '나주시', region: '전라남도 나주시',
+      raw: { dminsttCd: '9999999', dminsttNm: '나주시', ntceInsttCd: '9999999', ntceInsttNm: '나주시' } },
+    // raw 가 없는 예전 저장 공고는 agency 로만 명칭을 모은다
+    { name: '장성군 삼계면 배수로 공사', agency: '전라남도 장성군', region: '전라남도 장성군' }
+  ];
+  const h = CORE.collectAgencyHints(notices, '장성군');
+  assert.equal(h.agency, '장성군');
+  assert.deepEqual(h.codes, ['4680000']);
+  assert.deepEqual(h.names, ['전남광주통합특별시 장성군', '전라남도 장성군']);
+  const e = CORE.collectAgencyHints([], '장성군');
+  assert.deepEqual(e.codes, []);
+  assert.deepEqual(e.names, []);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (typeof process !== 'undefined') process.exitCode = failed ? 1 : 0;

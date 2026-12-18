@@ -257,6 +257,50 @@
     return regionFlags(noticeRegionText(n)).jangseong;
   }
 
+  /**
+   * 저장된 공고에서 발주처(수요기관) 코드·정확한 명칭 후보를 모은다 (v1.0.9).
+   * - 장성군 공고의 raw.dminsttCd(수요기관코드)를 ntceInsttCd(공고기관코드)보다 먼저 둔다.
+   * - ntceInsttCd 는 공고기관명이 장성과 무관하면(예: 조달청) 코드 후보에서 뺀다.
+   * - 명칭은 '장성'이 들어간 것만 모은다(수요기관명 → 공고기관명 순).
+   * 반환: { agency, codes: [...], names: [...] }
+   */
+  function collectAgencyHints(notices, agencyName) {
+    const agency = String(agencyName || '장성군').trim() || '장성군';
+    const agencyFlat = agency.replace(/\s+/g, '');
+    const short = agency.replace(/(특별시|광역시|특별자치시|도|군)$/, '');
+    const hasJangseong = agency.indexOf('장성') >= 0;
+    const isRelevantName = (nm) => {
+      const s = String(nm || '').replace(/\s+/g, '');
+      if (!s) return false;
+      if (s.indexOf(agencyFlat) >= 0) return true;
+      if (hasJangseong) return s.indexOf('장성') >= 0;
+      return short.length >= 2 && s.indexOf(short) >= 0;
+    };
+    const push = (arr, v) => {
+      const s = String(v || '').trim();
+      if (s && arr.indexOf(s) < 0) arr.push(s);
+    };
+    const dminCodes = [], ntceCodes = [], dminNames = [], ntceNames = [];
+    (Array.isArray(notices) ? notices : []).forEach((n) => {
+      if (!n || !isJangseongNotice(n)) return;
+      const raw = n.raw || {};
+      const dCode = raw.dminsttCd || n.dminsttCd || '';
+      const nCode = raw.ntceInsttCd || n.ntceInsttCd || '';
+      const dName = raw.dminsttNm || n.dminsttNm || n.agency || '';
+      const nName = raw.ntceInsttNm || n.ntceInsttNm || '';
+      push(dminCodes, dCode);
+      // 공고기관명이 없거나 장성 관련일 때만 공고기관코드를 후보로 인정한다
+      if (!nName || isRelevantName(nName)) push(ntceCodes, nCode);
+      if (isRelevantName(dName)) push(dminNames, dName);
+      if (isRelevantName(nName)) push(ntceNames, nName);
+    });
+    const codes = dminCodes.slice();
+    ntceCodes.forEach((c) => push(codes, c));
+    const names = dminNames.slice();
+    ntceNames.forEach((nm) => push(names, nm));
+    return { agency: agency, codes: codes, names: names };
+  }
+
   /** 지역 문자열에서 광주·전남 / 장성 해당 여부 */
   function regionFlags(text) {
     const s = String(text || '');
@@ -1194,6 +1238,13 @@
       source: 'api',
       noticeNo: no,
       noticeOrd: ord,
+      // v1.0.9: 발주처 사정률 분석의 수요기관코드·정확한 기관명 추출용 (원 응답 기관 필드)
+      raw: {
+        dminsttCd: String(pick(it, ['dminsttCd']) || '').trim(),
+        dminsttNm: String(pick(it, ['dminsttNm']) || '').trim(),
+        ntceInsttCd: String(pick(it, ['ntceInsttCd']) || '').trim(),
+        ntceInsttNm: String(pick(it, ['ntceInsttNm']) || '').trim()
+      },
       // 면허·지역 확인 결과 (v1.0.7, app-api.js enrichEligibility 가 붙임)
       soloEligible: it.soloEligible === true ? true : (it.soloEligible === false ? false : null),
       soloStatus: String(it.soloStatus || ''),
@@ -1456,6 +1507,7 @@
     regionFlags,
     noticeRegionText,
     isJangseongNotice,
+    collectAgencyHints,
     industryLabel,
     RC_INDUSTRY_NAMES,
     noticeQueryVariants,

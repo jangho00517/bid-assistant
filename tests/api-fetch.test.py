@@ -490,13 +490,22 @@ def span_minutes(url):
     return int((datetime.strptime(e, f) - datetime.strptime(b, f)).total_seconds() // 60)
 
 
+def qparam(url, name):
+    m = re.search(r'[?&]' + re.escape(name) + r'=([^&]*)', url)
+    return m.group(1).replace('+', ' ') if m else None
+
+
 # 20) 28일 = 7일×4구간 조회 → 장성군 필터 → 예비가격상세(plnprc/bssamt) 조인 → 분석
 res20, err20, calls20 = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
 list20 = [c for c in calls20 if 'getScsbidListSttusCnstwkPPSSrch' in c]
 det20 = [c for c in calls20 if 'getOpengResultListInfoCnstwkPreparPcDetail' in c]
 check('v1.0.8: 장성군 사정률 분석 성공', err20 is None and res20 and res20.get('ok') is True, err20)
 check('v1.0.8: 낙찰현황(PPSSrch)을 7일×4구간으로 조회', len(list20) == 4 and all('getScsbidListSttusCnstwkPPSSrch' in c for c in list20), len(list20))
-check('v1.0.8: 모든 구간 inqryDiv=2(개찰일시)·dminsttNm=장성군', all('inqryDiv=2' in c and 'dminsttNm=장성군' in c and 'as/ScsbidInfoService' in c for c in list20), list20[:1])
+check('v1.0.9: 코드 없으면 공식 명칭 전남광주통합특별시 장성군부터 inqryDiv=2·as/ScsbidInfoService 로 4구간 조회',
+      all('inqryDiv=2' in c and qparam(c, 'dminsttNm') == '전남광주통합특별시 장성군' and 'as/ScsbidInfoService' in c for c in list20), [c[:200] for c in list20[:1]])
+check('v1.0.9: 첫 시도에서 찾으면 다른 명칭은 시도하지 않는다(attempts 1개·dminsttNm 폴백 없음)',
+      bool(res20) and len(res20.get('attempts', [])) == 1 and res20['attempts'][0].get('kind') == 'name' and res20.get('mode') == 'search-name',
+      res20 and (res20.get('mode'), len(res20.get('attempts', []))))
 spans20 = [span_minutes(c) for c in list20]
 check('v1.0.8: 각 구간은 7일(정확히 7×24h)', len(spans20) == 4 and all(s == 7 * 24 * 60 for s in spans20), spans20)
 bg20 = [re.search(r'inqryBgnDt=(\d{12})', c).group(1) for c in list20]
@@ -531,12 +540,13 @@ check('v1.0.8: agencyNameMatches 는 광역명칭이 붙어도 장성군을 잡�
       ctx.eval("NaraApi.agencyNameMatches('장성군', '장성군')") is True and
       ctx.eval("NaraApi.agencyNameMatches('나주시', '장성군')") is False)
 
-# 21) 12시간 캐시(bidassistant.agencyStats.v1)
+# 21) 12시간 캐시(bidassistant.agencyStats.v2)
 res21, err21, calls21 = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
 check('v1.0.8 캐시: 12시간 안 재호출은 API 0회 + cached:true', err21 is None and res21 and res21.get('cached') is True and len(calls21) == 0, (err21, len(calls21)))
 check('v1.0.8 캐시: 저장된 분석값 유지', bool(res21) and res21['analysis']['recommendedRate'] == 100.117, res21 and res21['analysis']['recommendedRate'])
-cache_raw = json.loads(ctx.eval("localStorage.getItem('bidassistant.agencyStats.v1')") or '{}')
-check('v1.0.8 캐시: localStorage 키 bidassistant.agencyStats.v1 / 장성군|28',
+cache_raw = json.loads(ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')") or '{}')
+check('v1.0.9 캐시: 예전 v1 캐시 키(bidassistant.agencyStats.v1)는 남아 있지 않다', ctx.eval("localStorage.getItem('bidassistant.agencyStats.v1')") is None)
+check('v1.0.9 캐시: localStorage 키 bidassistant.agencyStats.v2 / 장성군|28 (v1 키는 제거)',
       '장성군|28' in cache_raw and bool(cache_raw['장성군|28'].get('at')) and
       bool(cache_raw['장성군|28'].get('payload', {}).get('analysis')), list(cache_raw.keys()))
 res21f, err21f, calls21f = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + ", force: true}")
@@ -544,7 +554,7 @@ check('v1.0.8 캐시: force:true 는 새로 조회(cached:false)',
       err21f is None and res21f and res21f.get('cached') is False and
       len([c for c in calls21f if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4, (err21f, len(calls21f)))
 # 12시간이 지난 캐시는 다시 조회한다
-ctx.eval("(function(){ var m = JSON.parse(localStorage.getItem('bidassistant.agencyStats.v1')); m['장성군|28'].at = Date.now() - 13*3600*1000; localStorage.setItem('bidassistant.agencyStats.v1', JSON.stringify(m)); })()")
+ctx.eval("(function(){ var m = JSON.parse(localStorage.getItem('bidassistant.agencyStats.v2')); m['장성군|28'].at = Date.now() - 13*3600*1000; localStorage.setItem('bidassistant.agencyStats.v2', JSON.stringify(m)); })()")
 res21e, err21e, calls21e = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
 check('v1.0.8 캐시: 12시간 지나면 다시 조회(cached:false)',
       err21e is None and res21e and res21e.get('cached') is False and
@@ -628,17 +638,33 @@ check('v1.0.8 429(목록): 구간 조회 2회에서 멈추고 예비가격은 �
       len([c for c in calls24 if 'PreparPcDetail' in c]) == 0, [c[:120] for c in calls24])
 ctx.eval('NaraApi.clearAgencyStatsCache();')
 
-# 25) 모든 구간 코드 03(조회 결과 없음) → 오류 없이 빈 분석
+# 25) 모든 조회가 코드 03(조회 결과 없음) → 방어 체인을 끝까지 돌고 오류 없이 빈 분석
 ROUTE_NODATA = r"""
 function (url) {
   if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) return { body: '%s' };
   return null;
 }
 """ % NO_DATA_JSON
-res25, err25, calls25 = run_agency(ROUTE_NODATA, "'KEY', '장성군', {now: " + AG_NOW + "}")
+res25, err25, calls25 = run_agency(ROUTE_NODATA, "'KEY', '장성군', {now: " + AG_NOW + ", expandDays: false}")
 a25 = res25 and res25.get('analysis')
-check('v1.0.8 빈 결과: 코드 03 은 오류가 아니라 표본 없음', err25 is None and res25 and res25.get('ok') is True and res25.get('listCount') == 0 and bool(a25) and a25['count'] == 0 and a25['recommendedRate'] is None, (err25, res25 and res25.get('listCount')))
-check('v1.0.8 빈 결과: 4구간 모두 조회하고 예비가격 호출 없음', len([c for c in calls25 if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4 and len([c for c in calls25 if 'PreparPcDetail' in c]) == 0, len(calls25))
+check('v1.0.9 빈 결과: 코드 03 은 오류가 아니라 표본 없음', err25 is None and res25 and res25.get('ok') is True and res25.get('listCount') == 0 and bool(a25) and a25['count'] == 0 and a25['recommendedRate'] is None, (err25, res25 and res25.get('listCount')))
+pp25 = [c for c in calls25 if 'getScsbidListSttusCnstwkPPSSrch' in c]
+fb25 = [c for c in calls25 if '/getScsbidListSttusCnstwk?' in c]
+check('v1.0.9 빈 결과: 코드→명칭 3개(전남광주통합특별시 장성군→전라남도 장성군→장성군) inqryDiv=2 12회 + inqryDiv=1 폴백 4회',
+      len(pp25) == 16 and
+      [qparam(c, 'dminsttNm') for c in pp25 if qparam(c, 'inqryDiv') == '2'][::4] == ['전남광주통합특별시 장성군', '전라남도 장성군', '장성군'] and
+      len([c for c in pp25 if qparam(c, 'inqryDiv') == '1']) == 4 and
+      qparam(pp25[-1], 'inqryDiv') == '1' and qparam(pp25[-1], 'dminsttNm') == '전남광주통합특별시 장성군',
+      [qparam(c, 'dminsttNm') + '/' + qparam(c, 'inqryDiv') for c in pp25[::4]])
+check('v1.0.9 빈 결과: 마지막에 getScsbidListSttusCnstwk 지역 제한 없이 14일(7일×2구간) 조회',
+      len(fb25) == 2 and all('inqryDiv=2' in c and 'dminsttNm=' not in c and 'dminsttCd=' not in c and 'numOfRows=500' in c for c in fb25) and
+      sorted(span_minutes(c) for c in fb25) == [7 * 24 * 60, 7 * 24 * 60],
+      [c[:180] for c in fb25])
+check('v1.0.9 빈 결과: 예비가격 호출 없음·시도 기록(코드 없음→명칭3+div1+fallback=5개) 남김',
+      len([c for c in calls25 if 'PreparPcDetail' in c]) == 0 and bool(res25) and len(res25.get('attempts', [])) == 5 and res25.get('mode') == 'empty',
+      res25 and (len(res25.get('attempts', [])), res25.get('mode')))
+check('v1.0.9 빈 결과: 표본 0건은 캐시하지 않는다', ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')") in (None, '{}'),
+      ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')"))
 ctx.eval('NaraApi.clearAgencyStatsCache();')
 
 # 26) 예비가격상세가 비어 있는 건은 제외되고 나머지로 분석
@@ -677,6 +703,299 @@ function (url) { return { body: %s }; }
 """ % json.dumps(json_keyerr, ensure_ascii=False)
 res27, err27, calls27 = run_agency(ROUTE_KEYERR, "'KEY', '장성군', {now: " + AG_NOW + "}")
 check('v1.0.8 잘못된 키: 결과 없이 ServiceKey 오류를 던진다', res27 is None and err27 and ('ServiceKey' in err27 or '등록되지 않은' in err27), (res27, err27))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+
+# ============================================================================
+# v1.0.9 — 수요기관코드·명칭 폴백 체인, 0건 캐시 미저장, 56일 확장
+# ============================================================================
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+CD_AW = [
+    {'bidNtceNo': 'R26BK44000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 남면 녹진리 마산마을 옹벽 설치공사',
+     'dminsttCd': '4680000', 'dminsttNm': '전남광주통합특별시 장성군',
+     'sucsfbidAmt': '88100000', 'sucsfbidRate': '88.1',
+     'rlOpengDt': '2026-12-17 11:00:00', 'prtcptCnum': '12'},
+]
+
+# 28) dminsttCd(수요기관코드)를 우선 조회하고, 첫 시도에서 찾으면 다른 명칭은 부르지 않는다
+ROUTE_CODE = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    if (url.indexOf('dminsttCd=4680000') >= 0) {
+      var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+      if (bgn === '202612112030') return { body: %s };
+      return { body: '%s' };
+    }
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK44000001') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    json.dumps(body(CD_AW, 1), ensure_ascii=False),
+    NO_DATA_JSON,
+    NO_DATA_JSON,
+    json.dumps(body(prepar_rows('R26BK44000001', 100100000, 100000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+res28, err28, calls28 = run_agency(
+    ROUTE_CODE,
+    "'KEY', '장성군', {now: " + AG_NOW + ", agencyCodes: ['4680000'], agencyNames: ['전남광주통합특별시 장성군'], expandDays: false, concurrency: 1}"
+)
+pp28 = [c for c in calls28 if 'getScsbidListSttusCnstwkPPSSrch' in c]
+check('v1.0.9 코드 우선: dminsttCd=4680000 로 7일×4구간 조회(다른 명칭 시도 없음)',
+      err28 is None and bool(res28) and len(pp28) == 4 and
+      all(qparam(c, 'dminsttCd') == '4680000' and qparam(c, 'dminsttNm') is None and qparam(c, 'inqryDiv') == '2' for c in pp28),
+      (err28, [c[:200] for c in pp28[:1]]))
+check('v1.0.9 코드 우선: 결과·모드·시도기록(mode=search-code, attempts 1개, matchedSource.kind=code)',
+      bool(res28) and res28.get('listCount') == 1 and res28['analysis']['count'] == 1 and
+      res28['analysis']['recommendedRate'] == 100.1 and res28.get('mode') == 'search-code' and
+      len(res28.get('attempts', [])) == 1 and res28['attempts'][0].get('kind') == 'code' and
+      res28['attempts'][0].get('value') == '4680000' and res28['attempts'][0].get('status') == 'ok' and
+      res28.get('matchedSource', {}).get('kind') == 'code',
+      res28 and (res28.get('mode'), res28.get('attempts')))
+check('v1.0.9 코드 우선: 예비가격상세 조회·사정률 분석까지 연결',
+      len([c for c in calls28 if 'PreparPcDetail' in c]) == 1 and bool(res28) and res28['records'][0]['noticeNo'] == 'R26BK44000001',
+      res28 and res28.get('detailCount'))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 29) 코드가 0건이면 명칭 폴백: 전남광주통합특별시 장성군 → 전라남도 장성군 → 장성군 순
+FB_AW = [
+    {'bidNtceNo': 'R26BK44000002', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 황룡면 배수로 보수공사',
+     'dminsttCd': '4680000', 'dminsttNm': '전라남도 장성군',
+     'sucsfbidAmt': '175920000', 'sucsfbidRate': '87.9',
+     'rlOpengDt': '2026-12-16 11:00:00', 'prtcptCnum': '8'},
+]
+ROUTE_NAME_CHAIN = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    if (url.indexOf('dminsttCd=') >= 0) return { body: '%s' };
+    if (url.indexOf('dminsttNm=전남광주통합특별시+장성군') >= 0) return { body: '%s' };
+    if (url.indexOf('dminsttNm=전라남도+장성군') >= 0) {
+      var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+      if (bgn === '202612112030') return { body: %s };
+      return { body: '%s' };
+    }
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK44000002') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    NO_DATA_JSON,
+    NO_DATA_JSON,
+    json.dumps(body(FB_AW, 1), ensure_ascii=False),
+    NO_DATA_JSON,
+    NO_DATA_JSON,
+    json.dumps(body(prepar_rows('R26BK44000002', 200200000, 200000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+res29, err29, calls29 = run_agency(
+    ROUTE_NAME_CHAIN,
+    "'KEY', '장성군', {now: " + AG_NOW + ", agencyCodes: ['4680000'], agencyNames: ['전남광주통합특별시 장성군'], expandDays: false, concurrency: 1}"
+)
+pp29 = [c for c in calls29 if 'getScsbidListSttusCnstwkPPSSrch' in c]
+seq29 = [(qparam(c, 'dminsttCd') or qparam(c, 'dminsttNm'), qparam(c, 'inqryDiv')) for c in pp29]
+check('v1.0.9 명칭 폴백 순서: 코드(4) → 전남광주통합특별시 장성군(4) → 전라남도 장성군(4) 에서 멈춤(장성군 단독은 시도 안 함)',
+      err29 is None and len(pp29) == 12 and
+      seq29[:4] == [('4680000', '2')] * 4 and
+      seq29[4:8] == [('전남광주통합특별시 장성군', '2')] * 4 and
+      seq29[8:12] == [('전라남도 장성군', '2')] * 4,
+      (err29, seq29))
+check('v1.0.9 명칭 폴백: 시도 기록에 코드→명칭2건이 순서대로 남고 matchedSource 는 전라남도 장성군',
+      bool(res29) and res29['analysis']['count'] == 1 and res29.get('listCount') == 1 and
+      [a.get('kind') for a in res29.get('attempts', [])] == ['code', 'name', 'name'] and
+      [a.get('value') for a in res29.get('attempts', [])] == ['4680000', '전남광주통합특별시 장성군', '전라남도 장성군'] and
+      res29.get('matchedSource', {}).get('value') == '전라남도 장성군',
+      res29 and (res29.get('attempts'), res29.get('matchedSource')))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 30) 코드·명칭이 모두 0건이면 inqryDiv=1(공고일시)로 한 번 더 시도
+DIV1_AW = [
+    {'bidNtceNo': 'R26BK44000003', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 북이면 교량 보수공사',
+     'dminsttCd': '4680000', 'dminsttNm': '전남광주통합특별시 장성군',
+     'sucsfbidAmt': '132840000', 'sucsfbidRate': '88.3',
+     'rlOpengDt': '2026-12-10 11:00:00', 'prtcptCnum': '15'},
+]
+ROUTE_DIV1 = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) {
+    if (url.indexOf('inqryDiv=1') >= 0 && url.indexOf('dminsttCd=4680000') >= 0) {
+      var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+      if (bgn === '202612112030') return { body: %s };
+      return { body: '%s' };
+    }
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK44000003') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    json.dumps(body(DIV1_AW, 1), ensure_ascii=False),
+    NO_DATA_JSON,
+    NO_DATA_JSON,
+    json.dumps(body(prepar_rows('R26BK44000003', 150450000, 150000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+res30, err30, calls30 = run_agency(
+    ROUTE_DIV1,
+    "'KEY', '장성군', {now: " + AG_NOW + ", agencyCodes: ['4680000'], agencyNames: ['전남광주통합특별시 장성군'], expandDays: false, concurrency: 1}"
+)
+pp30 = [c for c in calls30 if 'getScsbidListSttusCnstwkPPSSrch' in c]
+div2_30 = [c for c in pp30 if qparam(c, 'inqryDiv') == '2']
+div1_30 = [c for c in pp30 if qparam(c, 'inqryDiv') == '1']
+check('v1.0.9 inqryDiv=1 폴백: inqryDiv=2 조회(코드+명칭3개=16회) 뒤에 inqryDiv=1 4구간을 코드로 시도',
+      err30 is None and len(div2_30) == 16 and len(div1_30) == 4 and pp30[-4:] == div1_30 and
+      all(qparam(c, 'dminsttCd') == '4680000' for c in div1_30),
+      (err30, len(div2_30), len(div1_30), [c[:160] for c in pp30[-1:]]))
+check('v1.0.9 inqryDiv=1 폴백: mode=search-div1·matchedSource.inqryDiv=1·시도기록 마지막이 inqryDiv=1',
+      bool(res30) and res30['analysis']['count'] == 1 and res30.get('mode') == 'search-div1' and
+      res30.get('matchedSource', {}).get('inqryDiv') == 1 and
+      res30.get('attempts', [])[-1].get('inqryDiv') == 1 and res30['attempts'][-1].get('status') == 'ok',
+      res30 and (res30.get('mode'), res30.get('attempts', [])[-1:]))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 31) PPSSrch 가 계속 0건이면 getScsbidListSttusCnstwk(지역 제한 없음, 14일) 로 받아 장성 건만 필터
+FB_ITEMS = [
+    {'bidNtceNo': 'R26BK33000001', 'bidNtceOrd': '000', 'bidNtceNm': '남면 공사', 'dminsttCd': '4680000',
+     'dminsttNm': '전남광주통합특별시 장성군', 'sucsfbidAmt': '88100000', 'sucsfbidRate': '88.1',
+     'rlOpengDt': '2026-12-17 11:00:00', 'prtcptCnum': '10'},
+    {'bidNtceNo': 'R26BK33000002', 'bidNtceOrd': '000', 'bidNtceNm': '황룡면 공사', 'dminsttCd': '9999999',
+     'dminsttNm': '전라남도교육청', 'ntceInsttNm': '전라남도 장성군', 'sucsfbidAmt': '175920000', 'sucsfbidRate': '87.9',
+     'rlOpengDt': '2026-12-16 11:00:00', 'prtcptCnum': '8'},
+    {'bidNtceNo': 'R26BK33000003', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 체육시설 보수공사', 'dminsttCd': '7777777',
+     'dminsttNm': '전남광주통합특별시교육청', 'sucsfbidAmt': '132840000', 'sucsfbidRate': '88.3',
+     'rlOpengDt': '2026-12-15 11:00:00', 'prtcptCnum': '15'},
+    {'bidNtceNo': 'R26BK99990009', 'bidNtceOrd': '000', 'bidNtceNm': '나주시 다른기관 공사', 'dminsttCd': '5555555',
+     'dminsttNm': '나주시', 'ntceInsttNm': '나주시', 'sucsfbidAmt': '100000000', 'sucsfbidRate': '88.0',
+     'rlOpengDt': '2026-12-16 10:00:00', 'prtcptCnum': '5'},
+]
+ROUTE_FALLBACK = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) return { body: '%s' };
+  if (url.indexOf('/getScsbidListSttusCnstwk?') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202612112030') return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK33000001') >= 0) return { body: %s };
+    if (url.indexOf('bidNtceNo=R26BK33000002') >= 0) return { body: %s };
+    if (url.indexOf('bidNtceNo=R26BK33000003') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    NO_DATA_JSON,
+    json.dumps(body(FB_ITEMS, 4), ensure_ascii=False),
+    EMPTY_BODY_JSON,
+    json.dumps(body(prepar_rows('R26BK33000001', 100100000, 100000000), 15), ensure_ascii=False),
+    json.dumps(body(prepar_rows('R26BK33000002', 200200000, 200000000), 15), ensure_ascii=False),
+    json.dumps(body(prepar_rows('R26BK33000003', 150450000, 150000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+res31, err31, calls31 = run_agency(ROUTE_FALLBACK, "'KEY', '장성군', {now: " + AG_NOW + ", expandDays: false, concurrency: 1}")
+fb31 = [c for c in calls31 if '/getScsbidListSttusCnstwk?' in c]
+det31 = [c for c in calls31 if 'PreparPcDetail' in c]
+check('v1.0.9 지역무제한 폴백: getScsbidListSttusCnstwk(inqryDiv=2·최근 14일 7일×2·numOfRows=500·기관조건 없음)',
+      err31 is None and len(fb31) == 2 and
+      all(qparam(c, 'inqryDiv') == '2' and qparam(c, 'numOfRows') == '500' and
+          qparam(c, 'dminsttNm') is None and qparam(c, 'dminsttCd') is None for c in fb31) and
+      sorted(span_minutes(c) for c in fb31) == [7 * 24 * 60, 7 * 24 * 60],
+      (err31, [c[:220] for c in fb31]))
+check('v1.0.9 지역무제한 폴백: dminsttNm·ntceInsttNm·bidNtceNm 에 장성 포함된 3건만 남기고 나주시 제외',
+      bool(res31) and res31.get('mode') == 'fallback-list' and res31.get('listCount') == 3 and
+      [r['noticeNo'] for r in res31.get('records', [])] == ['R26BK33000001', 'R26BK33000002', 'R26BK33000003'] and
+      len(det31) == 3 and not any('R26BK99990009' in c for c in det31),
+      res31 and (res31.get('mode'), res31.get('listCount'), [r['noticeNo'] for r in res31.get('records', [])]))
+check('v1.0.9 지역무제한 폴백: 사정률 분석(세 건 100.1/100.1/100.3 → 추천 100.117)과 시도기록(fallback·ok)',
+      bool(res31) and res31['analysis']['count'] == 3 and res31['analysis']['recommendedRate'] == 100.117 and
+      res31.get('attempts', [])[-1].get('kind') == 'fallback' and res31['attempts'][-1].get('status') == 'ok' and
+      res31['attempts'][-1].get('matched') == 3,
+      res31 and (res31['analysis']['count'], res31['analysis']['recommendedRate'], res31.get('attempts', [])[-1:]))
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 32) 14일 폴백도 0건이면 days=56(8주)까지 자동 확장해 최소 표본 확보
+EXP_AW = [
+    {'bidNtceNo': 'R26BK22000001', 'bidNtceOrd': '000', 'bidNtceNm': '장성군 삼계면 농로 정비공사',
+     'dminsttCd': '4680000', 'dminsttNm': '전남광주통합특별시 장성군',
+     'sucsfbidAmt': '88100000', 'sucsfbidRate': '88.1',
+     'rlOpengDt': '2026-12-01 11:00:00', 'prtcptCnum': '12'},
+]
+ROUTE_EXPAND = r"""
+function (url) {
+  if (url.indexOf('getScsbidListSttusCnstwkPPSSrch') >= 0) return { body: '%s' };
+  if (url.indexOf('/getScsbidListSttusCnstwk?') >= 0) {
+    var bgn = (/inqryBgnDt=(\d+)/.exec(url) || [])[1];
+    if (bgn === '202611272030') return { body: %s };
+    return { body: '%s' };
+  }
+  if (url.indexOf('getOpengResultListInfoCnstwkPreparPcDetail') >= 0) {
+    if (url.indexOf('bidNtceNo=R26BK22000001') >= 0) return { body: %s };
+    return { body: '%s' };
+  }
+  return null;
+}
+""" % (
+    NO_DATA_JSON,
+    json.dumps(body(EXP_AW, 1), ensure_ascii=False),
+    EMPTY_BODY_JSON,
+    json.dumps(body(prepar_rows('R26BK22000001', 100200000, 100000000), 15), ensure_ascii=False),
+    NO_DATA_JSON,
+)
+res32, err32, calls32 = run_agency(ROUTE_EXPAND, "'KEY', '장성군', {now: " + AG_NOW + ", concurrency: 1}")
+fb32 = [c for c in calls32 if '/getScsbidListSttusCnstwk?' in c]
+fb32_bgns = sorted(set(qparam(c, 'inqryBgnDt') for c in fb32))
+check('v1.0.9 56일 확장: 14일(2구간) 0건이면 56일 8구간까지 이어서 조회(가장 오래된 구간 202610232030)',
+      err32 is None and len(fb32) == 8 and len(fb32_bgns) == 8 and fb32_bgns[0] == '202610232030',
+      (err32, len(fb32), fb32_bgns[:2], fb32_bgns[-2:]))
+check('v1.0.9 56일 확장: 확장 구간에서 찾은 1건으로 분석·days=56·expanded=true·mode=fallback-list-expand',
+      bool(res32) and res32.get('expanded') is True and res32.get('days') == 56 and res32.get('requestedDays') == 28 and
+      res32.get('mode') == 'fallback-list-expand' and res32['analysis']['count'] == 1 and
+      res32['analysis']['recommendedRate'] == 100.2 and res32.get('listCount') == 1,
+      res32 and (res32.get('expanded'), res32.get('days'), res32.get('mode'), res32['analysis']['count']))
+check('v1.0.9 56일 확장: 시도기록에 fallback(14일·0건) 뒤 fallback-expand(56일·1건·ok) 가 남는다',
+      bool(res32) and [a.get('kind') for a in res32.get('attempts', [])[-2:]] == ['fallback', 'fallback-expand'] and
+      res32['attempts'][-2].get('matched') == 0 and res32['attempts'][-1].get('matched') == 1 and
+      res32['attempts'][-1].get('days') == 56 and res32['attempts'][-1].get('status') == 'ok',
+      res32 and res32.get('attempts', [])[-2:])
+check('v1.0.9 56일 확장: 결과는 캐시(v2·장성군|28)에 저장', ctx.eval("!!JSON.parse(localStorage.getItem('bidassistant.agencyStats.v2') || '{}')['장성군|28']") is True)
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+
+# 33) v1.0.8 의 0건 캐시(v1)는 무시하고 지운다 · 표본 0건 결과는 v2 에도 저장하지 않는다
+ctx.eval("localStorage.setItem('bidassistant.agencyStats.v1', JSON.stringify({'장성군|28': {at: Date.now(), payload: {ok:true, days:28, listCount:0, analysis:{count:0, recommendedRate:null}}}}))")
+res33, err33, calls33 = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
+check('v1.0.9 0건 캐시: 레거시 v1 의 0건 캐시는 무시하고 새로 조회(cached:false·count=3)',
+      err33 is None and res33 and res33.get('cached') is False and res33['analysis']['count'] == 3 and
+      len([c for c in calls33 if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4,
+      (err33, res33 and res33.get('cached')))
+check('v1.0.9 0건 캐시: 레거시 v1 키는 제거된다', ctx.eval("localStorage.getItem('bidassistant.agencyStats.v1')") is None)
+ctx.eval('NaraApi.clearAgencyStatsCache();')
+res34, err34, calls34 = run_agency(ROUTE_NODATA, "'KEY', '장성군', {now: " + AG_NOW + ", expandDays: false}")
+check('v1.0.9 0건 캐시: 표본 0건이면 v2 캐시에 저장하지 않는다',
+      bool(res34) and res34['analysis']['count'] == 0 and
+      ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')") in (None, '{}'),
+      ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')"))
+res34b, err34b, calls34b = run_agency(ROUTE_AGENCY, "'KEY', '장성군', {now: " + AG_NOW + "}")
+check('v1.0.9 0건 캐시: 0건 조회 직후 같은 조건 재분석은 캐시 대신 다시 조회해 표본을 얻는다',
+      err34b is None and res34b and res34b.get('cached') is False and res34b['analysis']['count'] == 3 and
+      len([c for c in calls34b if 'getScsbidListSttusCnstwkPPSSrch' in c]) == 4,
+      (err34b, res34b and res34b.get('cached')))
+ctx.eval("NaraApi.writeAgencyStatsCache({'장성군|28': {at: Date.now(), payload: {ok:true, analysis:{count:0, recommendedRate:null}}}})")
+check('v1.0.9 0건 캐시: writeAgencyStatsCache 도 0건 payload 는 걸러 저장하지 않는다',
+      ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')") in (None, '{}'),
+      ctx.eval("localStorage.getItem('bidassistant.agencyStats.v2')"))
 ctx.eval('NaraApi.clearAgencyStatsCache();')
 
 print()

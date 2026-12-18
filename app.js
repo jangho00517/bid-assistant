@@ -7,7 +7,7 @@
 
   const CORE = window.BidCore;
   const API = window.NaraApi;
-  const APP_VERSION = '1.0.8';
+  const APP_VERSION = '1.0.9';
   const STORE_KEY = 'bidassistant.v1';
   const CRED_KEY = 'bidassistant.cred.v1';
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -813,7 +813,7 @@
   }
 
   /* ---------------------------------------------------------
-     장성군 사정률 분석 (v1.0.8)
+     장성군 사정률 분석 (v1.0.8 → v1.0.9 수요기관코드·명칭 폴백)
      --------------------------------------------------------- */
   const AGENCY_NAME = '장성군';
   const AGENCY_DAYS = 28;
@@ -823,14 +823,49 @@
     return Number(v).toFixed(digits === undefined ? 3 : digits);
   }
 
+  /** 저장된 장성군 공고의 raw.dminsttCd · ntceInsttCd · 정확한 기관명을 모아 분석에 넘긴다 (v1.0.9) */
+  function agencyHints() {
+    try {
+      return CORE.collectAgencyHints(db && Array.isArray(db.notices) ? db.notices : [], AGENCY_NAME);
+    } catch (e) {
+      return { agency: AGENCY_NAME, codes: [], names: [] };
+    }
+  }
+
+  /** 표본 0건일 때 보여 줄 "실제 시도한 기관명·코드 + API 응답 요약" (v1.0.9) */
+  function agencyAttemptsSummary(stats) {
+    const list = (stats && Array.isArray(stats.attempts)) ? stats.attempts : [];
+    let okN = 0, emptyN = 0, nodataN = 0, errorN = 0, calls = 0;
+    const parts = list.map((x) => {
+      calls += Number(x.calls) || 0;
+      if (x.status === 'ok') okN += 1;
+      else if (x.status === 'nodata') nodataN += 1;
+      else if (x.status === 'error' || x.status === 'aborted') errorN += 1;
+      else emptyN += 1;
+      const label = String(x.label || x.value || '').trim();
+      const div = (Number(x.inqryDiv) === 1) ? '·inqryDiv=1' : '';
+      let status = (Number(x.matched) || 0) + '건';
+      if (x.status === 'nodata') status += '·코드03';
+      else if (x.status === 'error') status += '·오류';
+      else if (x.status === 'aborted') status += '·중단';
+      return (label || '(기관 미지정)') + div + ' → ' + status;
+    });
+    return {
+      tried: parts.join(' / '),
+      responses: '호출 ' + calls + '회 · 정상 ' + okN + ' · 빈결과 ' + emptyN + ' · 코드03 ' + nodataN + ' · 오류 ' + errorN
+    };
+  }
+
   function agencyResultHtml(stats) {
     if (!stats || !stats.analysis) return '';
     const a = stats.analysis;
     const pct = (v) => (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toFixed(3) + '%';
     const days = stats.days || AGENCY_DAYS;
     const meta = [];
-    meta.push('최근 ' + days + '일');
+    meta.push('최근 ' + days + '일' + (stats.expanded ? ' (56일 확장)' : ''));
     meta.push('낙찰 ' + (stats.listCount || 0) + '건 중 사정률 확인 ' + a.count + '건' + (a.excluded ? ' · 제외 ' + a.excluded + '건' : ''));
+    if (stats.mode && stats.mode.indexOf('fallback') === 0) meta.push('수요기관 제한 없이 장성 검색');
+    if (stats.matchedSource && stats.matchedSource.label) meta.push(stats.matchedSource.label);
     if (stats.fetchedAt) {
       const d = new Date(stats.fetchedAt);
       const stamp = String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' +
@@ -840,10 +875,13 @@
     if (stats.aborted) meta.push('⚠️ ' + (stats.abortReason || '호출 한도로 일부 중단'));
 
     if (!a.count) {
+      const sum = agencyAttemptsSummary(stats);
       return '<div class="agency-result-inner">' +
         '<p class="agency-empty">최근 ' + days + '일 장성군 공사 낙찰·예비가격 표본을 찾지 못했습니다.' +
           (stats.aborted ? ' (' + esc(stats.abortReason || '호출 한도로 중단') + ')' : '') + '</p>' +
         '<p class="agency-meta">' + meta.join(' · ') + '</p>' +
+        (sum.tried ? '<p class="agency-meta agency-attempts">시도: ' + esc(sum.tried) + '</p>' : '') +
+        (sum.responses ? '<p class="agency-meta agency-attempts">응답: ' + esc(sum.responses) + '</p>' : '') +
       '</div>';
     }
 
@@ -917,14 +955,18 @@
     const btns = ['#btnAgencyStats', '#btnCalcAgencyStats', '#btnAgencyStatsRefresh'];
     btns.forEach((s) => { const b = $(s); if (b) b.disabled = true; });
     try {
+      const hints = agencyHints();
       const res = await API.fetchAgencyAssessmentStats(key, AGENCY_NAME, {
         days: AGENCY_DAYS,
         proxy: getProxy(),
         force: !!force,
+        agencyCodes: hints.codes,
+        agencyNames: hints.names,
+        expandDays: true,
         onProgress: (p) => {
           const el = $('#agencyStatus');
           if (!el) return;
-          if (p.phase === 'list') el.textContent = '장성군 낙찰현황 조회 중… ' + p.index + ' / ' + p.total + '구간';
+          if (p.phase === 'list') el.textContent = '장성군 낙찰현황 조회 중… ' + p.index + ' / ' + p.total + '구간' + (p.attempt ? ' · ' + p.attempt : '');
           else if (p.phase === 'detail') el.textContent = '예비가격상세(예정가격·기초금액) 조회 중… ' + p.done + ' / ' + p.total + '건';
         }
       });
@@ -933,13 +975,16 @@
       const a = res.analysis || {};
       if (st) {
         if (a.count > 0) {
-          st.textContent = '분석 완료 · 장성군 최근 ' + AGENCY_DAYS + '일 사정률 확인 ' + a.count + '건 (낙찰 ' + (res.listCount || 0) + '건 중)' +
+          st.textContent = '분석 완료 · 장성군 최근 ' + (res.days || AGENCY_DAYS) + '일 사정률 확인 ' + a.count + '건 (낙찰 ' + (res.listCount || 0) + '건 중)' +
+            (res.expanded ? ' · 56일 확장' : '') +
             (res.aborted ? ' · ⚠️ ' + (res.abortReason || '일부 중단') : '') + (res.cached ? ' · 12시간 캐시' : '');
           st.className = 'hint ok';
         } else {
+          const sum = agencyAttemptsSummary(res);
           st.textContent = res.aborted
             ? '⚠️ ' + (res.abortReason || '호출 한도로 조회를 중단했습니다.')
-            : '최근 ' + AGENCY_DAYS + '일 장성군 공사 사정률 표본을 찾지 못했습니다. (낙찰 ' + (res.listCount || 0) + '건)';
+            : '최근 ' + AGENCY_DAYS + '일 장성군 공사 사정률 표본을 찾지 못했습니다. (낙찰 ' + (res.listCount || 0) + '건)' +
+              (sum.responses ? ' · ' + sum.responses : '') + (sum.tried ? ' · 시도: ' + sum.tried : '');
           st.className = 'hint' + (res.aborted ? ' error' : '');
         }
       }

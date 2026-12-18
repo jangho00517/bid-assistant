@@ -15,7 +15,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="입찰 보조">
-  <link rel="stylesheet" href="./styles.css?v=1.0.8">
+  <link rel="stylesheet" href="./styles.css?v=1.0.9">
 </head>
 <body>
   <header class="app-header">
@@ -69,7 +69,7 @@
           <button class="btn btn-primary" id="btnAgencyStats" type="button">📊 장성군 사정률 분석</button>
           <button class="btn btn-sm" id="btnAgencyStatsRefresh" type="button" title="12시간 캐시를 무시하고 다시 분석">↻ 새로 분석</button>
         </div>
-        <p class="hint" id="agencyStatus">최근 28일을 7일씩 4구간으로 나눠 장성군 낙찰현황(개찰일시 기준)을 조회하고, 건별 예비가격상세에서 예정가격·기초금액을 확인해 사정률을 분석합니다. 결과는 12시간 캐시됩니다.</p>
+        <p class="hint" id="agencyStatus">최근 28일을 7일씩 4구간으로 나눠 장성군 낙찰현황을 조회해 사정률을 분석합니다. 저장된 공고의 수요기관코드(dminsttCd)를 우선 쓰고, 0건이면 공식 기관명·inqryDiv=1·지역 제한 없는 조회(14→56일)까지 폴백합니다. 결과는 12시간 캐시(표본 0건은 캐시 안 함)됩니다.</p>
         <div class="agency-result" id="agencyStatsResult" hidden></div>
       </div>
 
@@ -363,8 +363,8 @@
   <div class="modal-root" id="modalRoot" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
-  <script src="./app-core.js?v=1.0.8" defer></script>
-  <script src="./app-api.js?v=1.0.8" defer></script>
-  <script src="./app.js?v=1.0.8" defer></script>
+  <script src="./app-core.js?v=1.0.9" defer></script>
+  <script src="./app-api.js?v=1.0.9" defer></script>
+  <script src="./app.js?v=1.0.9" defer></script>
 </body>
 </html>
